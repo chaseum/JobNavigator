@@ -6,7 +6,7 @@ scheduler, the run history or the job row with it.
 """
 import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event
@@ -474,7 +474,7 @@ async def test_a_dead_telegram_leaves_the_scrape_run_completed(test_db, monkeypa
 
     for _ in range(3):
         test_db.add(ScrapeLog(source="indeed", jobs_found=0, new_jobs=0,
-                              is_warning=True, ran_at=datetime.now(timezone.utc)))
+                              is_warning=True, ran_at=datetime.now(timezone.utc) - timedelta(seconds=1)))  # earlier runs; Windows clock ticks 15.6 ms
     test_db.commit()
 
     async def _noop(*a, **k):
