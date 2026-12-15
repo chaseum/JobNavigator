@@ -46,3 +46,35 @@ def test_external_marker_is_independent_of_scraper_source(api_client, test_db):
     assert job.externally_added_at is not None
     assert api_client.get("/api/jobs", params={"origin": "external"}).json()["total"] == 1
     assert api_client.get("/api/jobs", params={"origin": "discovered"}).json()["total"] == 0
+
+
+def test_external_job_runs_the_description_and_page_fetches(api_client, monkeypatch):
+    import backend.api.routes_applications as apps
+    ran = []
+
+    async def _record_cache(job_id, url):
+        ran.append(("cache", url))
+
+    async def _record_description(job_id, url):
+        ran.append(("description", url))
+
+    monkeypatch.setattr(apps, "_cache_job_page", _record_cache)
+    monkeypatch.setattr(apps, "_fetch_and_store_description", _record_description)
+    url = "https://jobs.example.test/posting/2"
+    out = api_client.post("/api/jobs/external", json={"title": "Engineer", "company": "Acme", "url": url})
+    assert out.status_code == 200 and out.json()["created"] is True
+    assert ran == [("cache", url), ("description", url)]
+
+
+def test_external_job_refuses_a_private_address(api_client, monkeypatch):
+    import httpx
+    fetched = []
+
+    async def _get(self, url, **kwargs):
+        fetched.append(str(url))
+        return httpx.Response(200, text="<title>internal</title>", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _get)
+    out = api_client.post("/api/jobs/external", json={"url": "http://127.0.0.1:8000/admin"})
+    assert fetched == []
+    assert out.status_code == 502

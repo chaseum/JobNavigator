@@ -1188,7 +1188,7 @@ def create_manual_job(body: dict, background_tasks: BackgroundTasks, db: Session
 
 
 @router.post("/external")
-async def add_external_job(body: dict, db: Session = Depends(get_db)):
+async def add_external_job(body: dict, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """Add a posting by URL, enriching obvious metadata before normal dedup."""
     url = str_field(body, "url")
     if not url:
@@ -1197,11 +1197,10 @@ async def add_external_job(body: dict, db: Session = Depends(get_db)):
     description = str_field(body, "description")
     if not title or not company:
         try:
-            import httpx
             from bs4 import BeautifulSoup
-            async with httpx.AsyncClient(follow_redirects=True, timeout=10, headers={"User-Agent": "JobNavigator/1.0"}) as client:
-                response = await client.get(url)
-                response.raise_for_status()
+            from backend.scraper._shared.url_safety import safe_get
+            response = await safe_get(url, timeout=10, headers={"User-Agent": "JobNavigator/1.0"})
+            response.raise_for_status()
             soup = BeautifulSoup(response.text, "html.parser")
             def meta(name):
                 node = soup.find("meta", attrs={"property": name}) or soup.find("meta", attrs={"name": name})
@@ -1214,8 +1213,7 @@ async def add_external_job(body: dict, db: Session = Depends(get_db)):
     missing = [key for key, value in (("title", title), ("company", company)) if not value]
     if missing:
         raise HTTPException(422, {"message": "More details are needed", "missing_fields": missing})
-    from fastapi import BackgroundTasks as _BackgroundTasks
-    result = create_manual_job({**body, "url": url, "title": title, "company": company, "description": description}, _BackgroundTasks(), db)
+    result = create_manual_job({**body, "url": url, "title": title, "company": company, "description": description}, background_tasks, db)
     job = db.get(Job, result["id"])
     if job is not None and job.status not in ("ignored", "skip"):
         # Gate is cheap and deterministic; Candidate Fit is queued only when
