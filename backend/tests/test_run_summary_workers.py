@@ -2,6 +2,7 @@
 import pytest
 
 from backend.models.db import Company, Job, Resume, Search, Setting
+from backend.tests.sample_jd import SAMPLE_JD
 
 
 @pytest.mark.asyncio
@@ -9,7 +10,7 @@ async def test_score_single_job_returns_summary(test_db, monkeypatch):
     import backend.analyzer.cv_scorer as scorer
 
     job = Job(company="Acme", title="Staff PM", url="https://acme.test/1",
-              external_id="e1", description="Long job description " * 20, status="new")
+              external_id="e1", description=SAMPLE_JD, status="new")
     resume = Resume(name="PM", is_base=True, json_data={"summary": "x " * 60})
     test_db.add_all([job, resume])
     test_db.commit()
@@ -99,7 +100,7 @@ async def test_score_resume_worker_returns_summary(test_db, monkeypatch):
     import backend.analyzer.cv_scorer as scorer
 
     job = Job(company="Acme", title="Staff PM", url="https://acme.test/2",
-              external_id="e2", description="d " * 200, status="new")
+              external_id="e2", description=SAMPLE_JD, status="new")
     test_db.add(job)
     test_db.commit()
     copy = Resume(name="PM -> Acme", is_base=False, job_id=job.id,
@@ -125,7 +126,7 @@ async def test_tailor_worker_returns_summary(test_db, monkeypatch):
     base = Resume(name="Base PM", is_base=True,
                   json_data={"summary": "s", "experience": [], "skills": []})
     job = Job(company="Acme", title="Staff PM", url="https://acme.test/3",
-              external_id="e3", description="d " * 200, status="new")
+              external_id="e3", description=SAMPLE_JD, status="new")
     test_db.add_all([base, job])
     test_db.add(Setting(key="cv_tailor_prompt", value="{job_description} {resume_json}"))
     test_db.add(Setting(key="tailor_auto_quick_score", value="off"))

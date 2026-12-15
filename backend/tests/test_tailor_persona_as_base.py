@@ -3,13 +3,14 @@ import uuid
 import pytest
 from backend.models.db import Resume, Persona, Setting, Job
 from backend.api import routes_resumes
+from backend.tests.sample_jd import SAMPLE_JD
 
 
 @pytest.mark.asyncio
 async def test_tailor_with_persona_as_base(test_db, monkeypatch):
     """base_resume_id='persona' → persona content drives the prompt; output has parent_id=None."""
     job = Job(id=uuid.uuid4(), title="Lead PM", company="Acme",
-              description="Need a Lead PM for our FinTech platform",
+              description=SAMPLE_JD,
               external_id="ext-tailor-from-persona")
     persona = Persona(id=1, resume_content={
         "summary": "Persona-only summary.",
@@ -52,7 +53,7 @@ async def test_tailor_with_persona_as_base(test_db, monkeypatch):
 async def test_tailor_with_persona_as_base_skips_double_merge(test_db, monkeypatch):
     """When persona is the base, the auto-merge block is skipped (no double-include)."""
     job = Job(id=uuid.uuid4(), title="PM", company="X",
-              description="JD", external_id="ext-no-double")
+              description=SAMPLE_JD, external_id="ext-no-double")
     persona = Persona(id=1, resume_content={
         "summary": "S",
         "experience": [{"title": "PM", "company": "C", "dates": "2024",
@@ -83,7 +84,7 @@ async def test_tailor_with_persona_as_base_skips_double_merge(test_db, monkeypat
 def test_tailor_endpoint_rejects_empty_persona(test_db, api_client):
     """POST /resumes/tailor with base_resume_id='persona' but persona has no resume_content → 400."""
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
-              description="JD", external_id="ext-empty-persona")
+              description=SAMPLE_JD, external_id="ext-empty-persona")
     test_db.add_all([job, Persona(id=1, resume_content={})])
     test_db.add(Setting(key="dashboard_api_key", value=""))
     test_db.add(Setting(key="cv_tailor_prompt", value="t"))
@@ -98,7 +99,7 @@ def test_tailor_endpoint_rejects_empty_persona(test_db, api_client):
 async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch):
     """When base is persona AND persona_tailor_prompt is set, that prompt is used (not cv_tailor_prompt)."""
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
-              description="JD", external_id="ext-persona-prompt")
+              description=SAMPLE_JD, external_id="ext-persona-prompt")
     persona = Persona(id=1, resume_content={
         "summary": "S",
         "experience": [{"title": "PM", "company": "X", "dates": "2024", "bullets": ["b"]}],
@@ -130,7 +131,7 @@ async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch):
 async def test_tailor_persona_falls_back_when_persona_prompt_empty(test_db, monkeypatch):
     """If persona_tailor_prompt is empty/missing, _tailor_impl falls back to cv_tailor_prompt for persona too."""
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
-              description="JD", external_id="ext-fallback")
+              description=SAMPLE_JD, external_id="ext-fallback")
     persona = Persona(id=1, resume_content={
         "summary": "S",
         "experience": [{"title": "PM", "company": "X", "dates": "2024", "bullets": ["b"]}],
@@ -162,7 +163,7 @@ async def test_tailor_resume_does_not_use_persona_prompt(test_db, monkeypatch):
     base_resume = Resume(id=uuid.uuid4(), name="PM", is_base=True,
                          json_data={"summary": "s", "experience": [], "skills": {}})
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
-              description="JD", external_id="ext-resume-base")
+              description=SAMPLE_JD, external_id="ext-resume-base")
     test_db.add_all([base_resume, job])
     test_db.add(Setting(key="cv_tailor_prompt",
                         value="GENERIC PROMPT {resume_json} {job_description}"))

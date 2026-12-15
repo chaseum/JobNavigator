@@ -4,6 +4,7 @@ import uuid
 import pytest
 
 from backend.models.db import Setting, Resume, Job
+from backend.tests.sample_jd import SAMPLE_JD
 
 
 @pytest.mark.asyncio
@@ -12,7 +13,7 @@ async def test_tailor_end_to_end(api_client, test_db, monkeypatch):
     test_db.add(Setting(key="cv_tailor_prompt", value="p {resume_json} {job_description}"))
     test_db.add(Setting(key="tailor_auto_quick_score", value="false"))  # keep test simple
 
-    job = Job(external_id="e2e1", content_hash="e2e1c", company="Acme", title="PM", description="jd")
+    job = Job(external_id="e2e1", content_hash="e2e1c", company="Acme", title="PM", description=SAMPLE_JD)
     test_db.add(job)
     test_db.flush()
     base = Resume(name="Base", is_base=True, template="inter",

@@ -2,6 +2,7 @@
 import uuid
 import pytest
 
+from backend.tests.sample_jd import SAMPLE_JD
 from backend.models.db import Setting, Resume, Job
 
 
@@ -292,8 +293,8 @@ def test_generate_inner_resolves_jd_from_url(test_db, monkeypatch):
     resume = _make_resume(test_db)
     job = _make_job(test_db, description="")
 
-    async def fake_fetch(url):
-        return "Fetched JD: fintech PM, roadmapping."
+    async def fake_fetch(url, job=None):
+        return SAMPLE_JD
 
     monkeypatch.setattr("backend.scraper.ats._descriptions._fetch_job_description", fake_fetch)
 
@@ -313,6 +314,6 @@ def test_generate_inner_resolves_jd_from_url(test_db, monkeypatch):
         lambda db, voice: (None, ""), fake_body, fake_track,
     ))
 
-    assert seen["jd"] == "Fetched JD: fintech PM, roadmapping."
+    assert seen["jd"] == SAMPLE_JD
     test_db.expire_all()
     assert test_db.query(Job).filter(Job.id == job.id).first().description == seen["jd"]

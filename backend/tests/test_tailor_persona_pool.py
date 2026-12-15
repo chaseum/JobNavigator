@@ -3,6 +3,7 @@ import uuid
 import pytest
 from backend.models.db import Resume, Persona, Setting, Job
 from backend.api import routes_resumes
+from backend.tests.sample_jd import SAMPLE_JD
 
 
 @pytest.mark.asyncio
@@ -20,7 +21,7 @@ async def test_tailor_with_resume_base_does_not_include_persona(test_db, monkeyp
         },
     )
     job = Job(id=uuid.uuid4(), title="Senior PM", company="Acme",
-              description="Looking for a Senior PM with FinTech experience",
+              description=SAMPLE_JD,
               external_id="ext-tailor-no-persona-merge")
     persona = Persona(id=1, resume_content={
         "summary": "Persona summary fragment.",
@@ -68,7 +69,7 @@ async def test_tailor_works_when_persona_empty(test_db, monkeypatch):
                    "skills": {"a": ["b"]}},
     )
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
-              description="JD text", external_id="ext-no-persona")
+              description=SAMPLE_JD, external_id="ext-no-persona")
     test_db.add_all([base_resume, job])
     test_db.add(Setting(key="cv_tailor_prompt",
                         value="Resume:\n{resume_json}\n\nJD:\n{job_description}"))

@@ -5,6 +5,7 @@ import pytest
 from backend.api.routes_applications import (
     _fetch_and_store_description as real_fetch_and_store_description,
 )
+from backend.tests.sample_jd import SAMPLE_JD
 
 
 def _seed_first_run(test_db):
@@ -213,11 +214,11 @@ async def test_fetch_and_store_description_writes_the_job(test_db, monkeypatch):
     test_db.add(job)
     test_db.commit()
 
-    async def fake_fetch(url):
-        return "Clean ATS JD for a Senior PM."
+    async def fake_fetch(url, job=None):
+        return SAMPLE_JD
 
     monkeypatch.setattr("backend.scraper.ats._descriptions._fetch_job_description", fake_fetch)
     await real_fetch_and_store_description(str(job.id), job.url)
 
     test_db.expire_all()
-    assert test_db.query(Job).filter(Job.id == job.id).first().description == "Clean ATS JD for a Senior PM."
+    assert test_db.query(Job).filter(Job.id == job.id).first().description == SAMPLE_JD
