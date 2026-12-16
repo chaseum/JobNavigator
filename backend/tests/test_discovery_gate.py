@@ -204,3 +204,30 @@ def test_level_pack_round_trip():
     assert T.unpack_levels(None) == []
     # the sentinel commas are what keep a LIKE match exact
     assert T.pack_levels(["entry"]) == ",entry,"
+
+
+# ── location preferences are places, not text ────────────────────────────────
+
+@pytest.mark.parametrize("location, others, wanted, eligible", [
+    ("San Francisco, CA", [], "California", True),
+    # what the Jobs screen's own location picker stores
+    ("San Francisco, CA", [], "California, United States", True),
+    ("Seattle, WA", [], "Seattle, WA, United States", True),
+    ("Greater Seattle Area", [], "Seattle, WA", True),
+    # the second place a posting names counts, for the country too
+    ("London, UK", ["Seattle, WA"], "Seattle, WA", True),
+    # names the parser does not know still match the posting's own words
+    ("Blorptown Site 9", [], "Blorptown", True),
+    ("Newark, DE", [], "WA", False),
+    ("Austin, TX", [], "California", False),
+    ("United States", [], "California", False),
+])
+def test_location_preference_matches_the_parsed_place(location, others, wanted, eligible):
+    from backend.analyzer.location import apply_location_to_job
+    from backend.models.db import Job
+
+    job = Job(title="Software Engineer", company="Acme", description="", location=location)
+    apply_location_to_job(job, others)
+    prefs = P.normalize({"countries": ["US"], "locations": [wanted], "levels": [],
+                         "job_types": [], "max_years_experience": None})
+    assert gate.evaluate(job, prefs)["eligible"] is eligible

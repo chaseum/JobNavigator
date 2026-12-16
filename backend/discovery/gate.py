@@ -10,6 +10,10 @@ never on the absence of it. Everything the gate could not decide comes back in
 `uncertain` so the diagnostics screen can show why a source is producing thin
 metadata, and the posting still passes.
 """
+import re
+from functools import lru_cache
+
+from backend.analyzer.location import _place_of
 from backend.discovery import taxonomy as T
 
 
@@ -96,6 +100,41 @@ def _work_models(job) -> list[str]:
     return [key for key in T.WORK_MODEL_IDS if getattr(job, f"arr_{key}", None) is True]
 
 
+# Preferences hold a handful of place names; a re-gate asks for them per posting.
+_wanted_place = lru_cache(maxsize=256)(_place_of)
+
+
+def _job_places(job) -> list[tuple]:
+    """Every parsed (country, region, city) the posting names, not just the first."""
+    places = [tuple(_get(job, f) for f in ("loc_country", "loc_region", "loc_city"))]
+    places += [(row.country, row.region, row.city) for row in _get(job, "locations", [])]
+    return [p for p in places if any(p)]
+
+
+def _in_place(wanted: tuple, place: tuple) -> bool:
+    """Same rule as the feed's location filter: each part the user named must
+    match, except that a city still matches when the board left out its region."""
+    (country, region, city), (at_country, at_region, at_city) = wanted, place
+    return ((not country or country == at_country)
+            and (not region or region == at_region or bool(city and not at_region))
+            and (not city or city == at_city))
+
+
+def _wants_place(wanted: str, places: list[tuple], text: str) -> bool:
+    """Does the posting answer one place the user named?
+
+    Parsed places first ("California" is "San Francisco, CA"). The posting's own
+    text still counts, as whole words, for names the parser does not know; not for
+    a two-letter code, where "IN" or "OR" is usually an ordinary word.
+    """
+    parsed = _wanted_place(wanted)
+    if parsed and any(_in_place(parsed, at) for at in places):
+        return True
+    if len(wanted) > 2 and re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", text, re.I):
+        return True
+    return not places and text.casefold() in wanted.casefold()
+
+
 def _company_names(job) -> set[str]:
     name = str(_get(job, "company", "") or "").strip().casefold()
     return {name} if name else set()
@@ -124,21 +163,21 @@ def evaluate(job, prefs: dict) -> dict:
 
     # ── country ──────────────────────────────────────────────────────────────
     countries = [c.upper() for c in prefs.get("countries") or []]
-    job_country = str(_get(job, "loc_country", "") or "").upper()
+    job_places = _job_places(job)
+    job_countries = list(dict.fromkeys(p[0].upper() for p in job_places if p[0]))
     if countries:
-        if not job_country:
+        if not job_countries:
             uncertain.append("country could not be parsed from the location")
-        elif job_country not in countries:
-            reasons.append(f"located in {job_country}, not {'/'.join(countries)}")
+        elif not set(job_countries) & set(countries):
+            reasons.append(f"located in {'/'.join(job_countries)}, not {'/'.join(countries)}")
 
     # ── location (state / region / city), free text ──────────────────────────
-    places = [p.strip().casefold() for p in prefs.get("locations") or [] if str(p).strip()]
+    places = [p.strip() for p in prefs.get("locations") or [] if str(p).strip()]
     if places:
-        haystack = " ".join(str(_get(job, f, "") or "").casefold()
-                            for f in ("location", "loc_region", "loc_city"))
-        if not haystack.strip():
+        text = str(_get(job, "location", "") or "").strip()
+        if not text and not job_places:
             uncertain.append("no location on the posting")
-        elif not any(p in haystack or haystack in p for p in places):
+        elif not any(_wants_place(p, job_places, text) for p in places):
             # A remote posting answers any place inside a country the user wants.
             if getattr(job, "arr_remote", None) is not True:
                 reasons.append(f"not in {', '.join(prefs['locations'][:3])}")

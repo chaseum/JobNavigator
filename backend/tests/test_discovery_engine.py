@@ -115,6 +115,25 @@ async def test_a_board_error_inside_a_query_is_recorded_not_raised(test_db, monk
     assert rows[0].error is None                      # ...not a failed run
 
 
+@pytest.mark.asyncio
+async def test_the_main_company_list_does_not_drop_a_saved_filters_results(test_db, monkeypatch):
+    P.patch(test_db, {"companies": ["Acme"], "excluded_companies": ["Globex"]})
+    seen = []
+
+    async def fake_run(search, proxy_url=None):
+        seen.append((search.company_filter, search.company_exclude))
+        return {"jobs_found": 0, "new_jobs": 0, "error": None, "duration": 0}
+
+    monkeypatch.setattr("backend.scraper.sources.jobspy.run", fake_run)
+    await engine.run_discovery()
+    assert set(map(str, seen)) == {str((["Acme"], ["Globex"]))}   # alone, it narrows collection
+
+    seen.clear()
+    P.save_filters(test_db, [{"name": "Data", "criteria": {"job_functions": ["data_ml"]}}])
+    await engine.run_discovery()
+    assert set(map(str, seen)) == {str(([], []))}                 # shared queries stay open
+
+
 # ── metadata is derived for every stored posting ─────────────────────────────
 
 def test_metadata_is_derived_at_insert_whatever_the_source(test_db):

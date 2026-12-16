@@ -21,6 +21,8 @@ import asyncio
 import logging
 from datetime import timedelta, timezone
 
+from sqlalchemy.orm import selectinload
+
 from backend.models.db import (
     Company, Job, JobAnalysisRecord, ScrapeLog, SessionLocal, Setting, utcnow,
 )
@@ -152,7 +154,7 @@ def gate_jobs(db, jobs, criteria=None, force_metadata: bool = False) -> dict:
 
 def gate_pending(db, limit: int = 2000) -> dict:
     """Gate every posting that has never been gated (new arrivals)."""
-    jobs = (db.query(Job)
+    jobs = (db.query(Job).options(selectinload(Job.locations))
             .filter(Job.gate_ok.is_(None), Job.status.notin_(["ignored", "skip"]))
             .order_by(Job.discovered_at.desc()).limit(limit).all())
     return gate_jobs(db, jobs)
@@ -166,7 +168,8 @@ def regate_all(db, limit: int = 20000, force_metadata: bool = False) -> dict:
     matches any posting, and re-running analyses on a filter change is exactly
     the runaway cost this gate exists to prevent.
     """
-    jobs = (db.query(Job).filter(Job.status.notin_(["ignored", "skip"]))
+    jobs = (db.query(Job).options(selectinload(Job.locations))
+            .filter(Job.status.notin_(["ignored", "skip"]))
             .order_by(Job.discovered_at.desc()).limit(limit).all())
     return gate_jobs(db, jobs, force_metadata=force_metadata)
 
@@ -330,7 +333,10 @@ async def run_discovery(force: bool = False) -> str:
     if not current["queries"]:
         return "No job preferences set — nothing to discover"
 
-    totals = await collect(current, prefs)
+    # The plan's queries are shared by the main preferences and every active saved
+    # filter, so one document's company lists must not drop another's results.
+    # With several, the gate applies each document's own lists after storing.
+    totals = await collect(current, prefs if len(criteria) == 1 else {})
     stage = post_collection()
     gated = {"passed": stage["passed"], "rejected": stage["rejected"]}
     companies = {"companies_monitored": stage["companies_monitored"]}
