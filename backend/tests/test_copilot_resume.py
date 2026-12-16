@@ -105,6 +105,22 @@ def test_plan_validation_drops_unknown_ids_and_honours_project_policy():
     assert replaced == ["project_4", "project_3"]
 
 
+async def test_an_untouched_role_keeps_every_responsibility(monkeypatch):
+    ix = P.FactIndex([Fact(1, "experience", {"employer": "Acme", "title": "Dev", "responsibilities": ["Wrote tests", "Ran releases", "Fixed bugs"]})])
+
+    async def no_plan(schema, prompt, system, **kw):
+        return ResumePlan(entries=[], skill_ids=[]), "fake", "fake"
+    monkeypatch.setattr(P, "call_structured", no_plan)
+    resume, _, _, _ = await P.tailor(ix, None, {}, [], {})
+    assert [b["text"] for _, _, b in P.iter_bullets(resume)] == ["Wrote tests", "Ran releases", "Fixed bugs"]
+
+
+def test_locations_show_the_right_state():
+    assert P.display_location("Charleston, West Virginia") == "WV"
+    assert P.display_location("Richmond, Virginia") == "VA" and P.display_location("Little Rock, Arkansas") == "AR"
+    assert P.display_location("Berlin, Germany") == "Berlin, Germany"
+
+
 # ── LaTeX and Parser Health ──────────────────────────────────────────────────
 
 def test_latex_escapes_every_value_and_keeps_links():

@@ -10,6 +10,7 @@ import logging
 import re
 
 from backend.analyzer.llm_client import call_structured
+from backend.analyzer.location import US_REGIONS
 from backend.copilot import facts as F
 from backend.copilot import latex
 from backend.copilot.schemas import BulletRewrites, ResumeAudit, ResumePlan
@@ -23,8 +24,6 @@ DEFAULT_SECTION_ORDER = ["education", "experience", "research", "projects", "ski
 SEVERITY = {"SUPPORTED": 0, "AMBIGUOUS": 1, "UNSUPPORTED": 2}
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-_US_STATE_NAMES = {"alabama":"AL", "alaska":"AK", "arizona":"AZ", "arkansas":"AR", "california":"CA", "colorado":"CO", "connecticut":"CT", "florida":"FL", "georgia":"GA", "illinois":"IL", "maryland":"MD", "massachusetts":"MA", "michigan":"MI", "minnesota":"MN", "missouri":"MO", "new jersey":"NJ", "new york":"NY", "north carolina":"NC", "ohio":"OH", "oregon":"OR", "pennsylvania":"PA", "texas":"TX", "utah":"UT", "virginia":"VA", "washington":"WA", "wisconsin":"WI"}
-
 
 def display_location(value: str) -> str:
     """Render US locations as state/region while retaining the source fact unchanged."""
@@ -35,7 +34,7 @@ def display_location(value: str) -> str:
     if match and match.group(1).upper() in {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY"}:
         return match.group(1).upper()
     lowered = raw.casefold()
-    for name, code in _US_STATE_NAMES.items():
+    for name, code in sorted(US_REGIONS.items(), key=lambda kv: -len(kv[0])):   # "west virginia" before "virginia"
         if re.search(rf"(?:,|\s){re.escape(name)}$", lowered):
             return code
     return raw
@@ -463,15 +462,21 @@ def validate_plan(plan: ResumePlan, ix: FactIndex, base_projects: list, policy: 
     return groups, projects, skills, notes, planned
 
 
-def original_text(ix: FactIndex, group: list) -> str:
-    """The baseline wording for a bullet group: the base bullet of its first source."""
+def original_texts(ix: FactIndex, groups: list) -> list[str]:
+    """Baseline wording for an entry's groups. Every responsibility cites the entry itself, so the nth such group is the nth one."""
+    firsts = [g[0] for g in groups]
+    return [original_text(ix, g, firsts[:i].count(g[0])) for i, g in enumerate(groups)]
+
+
+def original_text(ix: FactIndex, group: list, nth: int = 0) -> str:
+    """The baseline wording for a bullet group: the (nth) base bullet of its first source."""
     first = group[0]
     f = ix.by_ref[first]
     if f.kind == "achievement":
         return f.data["text"]
-    for b in base_bullets(ix, first):
-        if b["source_fact_ids"] == [first]:
-            return b["text"]
+    own = [b["text"] for b in base_bullets(ix, first) if b["source_fact_ids"] == [first]]
+    if own:
+        return own[min(nth, len(own) - 1)]
     d = f.data or {}
     if d.get("description"):
         return d["description"]
@@ -539,8 +544,7 @@ async def rewrite_entry(ix: FactIndex, ref: str, groups: list, requirements: lis
                                                  max_tokens=2000, job_id=job_id)
     known = {r["id"] for r in requirements}
     bullets = []
-    for i, g in enumerate(groups):
-        orig = original_text(ix, g)
+    for i, (g, orig) in enumerate(zip(groups, original_texts(ix, groups))):
         if i < len(out.bullets):
             rw = out.bullets[i]
             bullets.append({"text": " ".join(rw.text.split()), "source_fact_ids": list(dict.fromkeys(rw.source_fact_ids)),
@@ -594,9 +598,9 @@ async def tailor(ix: FactIndex, persona, analysis: dict, evidence: list, setting
             bullets_by_entry[ref], provider, model = await rewrite_entry(ix, ref, g, reqs, ev_by, job_id)
         else:
             # not chosen for rewriting: the facts' own words, no model call
-            bullets_by_entry[ref] = [{"text": original_text(ix, grp), "source_fact_ids": grp, "planned_sources": grp,
-                                      "requirement_ids": [], "reason": "unchanged", "original": original_text(ix, grp)}
-                                     for grp in g]
+            bullets_by_entry[ref] = [{"text": text, "source_fact_ids": grp, "planned_sources": grp,
+                                      "requirement_ids": [], "reason": "unchanged", "original": text}
+                                     for grp, text in zip(g, original_texts(ix, g))]
     resume = build_resume(ix, persona, bullets_by_entry, projects, skills, settings.get("section_order"), settings.get("template", latex.DEFAULT_TEMPLATE))
     resume["plan_notes"] = notes
     if role_family:
