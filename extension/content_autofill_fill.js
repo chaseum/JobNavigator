@@ -241,10 +241,12 @@
           else opt = M.matchOption(val, optionTexts, syn[key] || {});
           if (opt) return opt.index;
           // Fallback for free-text answers (country/city) with no enum synonyms:
-          // pick the option whose text contains the answer.
+          // pick the option that is the answer, else the first that contains it as words.
           if (typeof val === 'string') {
             const nv = M.normalizeLabel(val);
-            if (nv) { const i = optionTexts.findIndex(t => M.normalizeLabel(t).includes(nv)); if (i >= 0) return i; }
+            const texts = optionTexts.map(M.normalizeLabel);
+            const i = texts.indexOf(nv);
+            if (nv) { const k = i >= 0 ? i : texts.findIndex(t => M.hasPhrase(t, nv)); if (k >= 0) return k; }
           }
           return null;
         };
@@ -416,7 +418,7 @@
     if (!want) return -1;
     const texts = field.optionTexts || [];
     const exact = texts.findIndex(t => M.normalizeLabel(t) === want);
-    return exact >= 0 ? exact : texts.findIndex(t => { const n = M.normalizeLabel(t); return n && (n.startsWith(want) || want.startsWith(n)); });
+    return exact >= 0 ? exact : texts.findIndex(t => { const n = M.normalizeLabel(t); return n && (`${n} `.startsWith(`${want} `) || `${want} `.startsWith(`${n} `)); });
   }
   // Offer to keep what the user typed for next time.
   let _saveHost = null;

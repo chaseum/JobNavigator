@@ -24,6 +24,13 @@
     return best;
   }
 
+  // Whole words, never negated: "male" is not in "Female", "no" not in "now", "hispanic" not in "not hispanic".
+  // Both arguments are already normalized.
+  function hasPhrase(text, phrase) {
+    return new RegExp(`(?<!\\b(?:not|non) )\\b${phrase}\\b`).test(text);
+  }
+
+  // The option with the longest synonym; on a tie the shortest option ("Man" over "Transgender man").
   function matchOption(canonicalValue, optionTexts, synonymsForKey) {
     if (!canonicalValue || !synonymsForKey) return null;
     const syns = (synonymsForKey[canonicalValue] || []).map(normalizeLabel).sort((a, b) => b.length - a.length);
@@ -31,7 +38,8 @@
     optionTexts.forEach((txt, i) => {
       const n = normalizeLabel(txt);
       for (const syn of syns) {
-        if (syn && n.includes(syn) && syn.length > bestLen) { best = { index: i, text: txt }; bestLen = syn.length; }
+        if (!syn || !hasPhrase(n, syn)) continue;
+        if (syn.length > bestLen || (syn.length === bestLen && txt.length < best.text.length)) { best = { index: i, text: txt }; bestLen = syn.length; }
       }
     });
     return best;
@@ -42,5 +50,5 @@
     return matchOption(key, optionTexts, boolSynonyms);
   }
 
-  window.__autofillMatch = { normalizeLabel, matchFieldKey, matchOption, boolToOption };
+  window.__autofillMatch = { normalizeLabel, matchFieldKey, matchOption, boolToOption, hasPhrase };
 })();

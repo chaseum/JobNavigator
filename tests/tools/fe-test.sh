@@ -51,6 +51,7 @@ echo "frontend: $FRONTEND"
   -e TZ=UTC \
   -e CI=1 \
   -v "$FRONTEND:/app" \
+  -v "$ROOT/extension:/extension:ro" \
   -v "$VOLUME:/app/node_modules" \
   -w /app \
   "$IMAGE" \
