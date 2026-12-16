@@ -8,8 +8,9 @@ import { useEscape, fetchRunOutcome, runFailed, runFailureReason } from '../hook
 import { ago } from '../time'
 import { Button, Check, Helper, IconButton, Input, Label, Menu, MenuHead, MenuItem, Notice, Pill, ScoreRing, SearchInput, Select, ShowMore, Spinner, Tag, scoreTone } from '../ui'
 import {
-  COUNTRY_OPTS, DATE_OPTS, SPONSORSHIP_OPTS, YEARS_OPTS, listToText, refreshDiscovery, textToList, useJobPreferences,
+  COUNTRY_OPTS, DATE_OPTS, SPONSORSHIP_OPTS, YEARS_OPTS, refreshDiscovery, useJobPreferences,
 } from '../jobPrefs'
+import { ListInput } from './JobPreferences'
 
 // Jobs: the feed as cards, and the place job criteria are stated.
 //
@@ -284,12 +285,15 @@ export default function Jobs() {
     return p
   }, [tab, dq, prefs, places])
 
-  const load = useCallback(async (append = false) => {
+  // `keep` re-reads every row already shown, so a background refresh does not
+  // fold "Show more" back to the first page (200 is the API's limit).
+  const load = useCallback(async (append = false, keep = false) => {
     if (!params) return
     setLoading(true)
     try {
       const offset = append ? jobsRef.current.length : 0
-      const { data } = await api.get('/jobs', { params: { ...params, sort_by: sort, limit: PAGE, offset, brief: 1 } })
+      const limit = keep ? Math.min(200, Math.max(PAGE, jobsRef.current.length)) : PAGE
+      const { data } = await api.get('/jobs', { params: { ...params, sort_by: sort, limit, offset, brief: 1 } })
       const rows = data.jobs || []
       setJobs((prev) => (append ? [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))] : rows))
       setTotal(data.total || 0)
@@ -307,7 +311,7 @@ export default function Jobs() {
   // Discovery and automatic analysis run in the background, so the feed grows on
   // its own. Poll slowly while the tab is open rather than making the user reload.
   useEffect(() => {
-    const t = setInterval(() => { if (!document.hidden) load(false) }, 90000)
+    const t = setInterval(() => { if (!document.hidden) load(false, true) }, 90000)
     return () => clearInterval(t)
   }, [load])
 
@@ -323,7 +327,7 @@ export default function Jobs() {
         delete next[jid]; settled = true
         if (runFailed(out)) pushToast({ kind: 'error', msg: `${run.type === 'copilot_match' ? 'Re-match' : 'Analysis'} failed — ${runFailureReason(out)}` })
       }
-      if (settled) { setPending(next); load(false) }
+      if (settled) { setPending(next); load(false, true) }
     }, 3000)
     return () => clearInterval(t)
   }, [pending, load, pushToast])
@@ -454,7 +458,7 @@ export default function Jobs() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '10px 24px', borderTop: '1px solid var(--line-soft)' }}>
           <FilterChip id="location" open={open} setOpen={setOpen} width={300} label={locationLabel}
-            active={places.length > 0} onClear={() => setPlaces([])}>
+            active={places.length > 0} onClear={() => { setPlaces([]); patch({ locations: [] }) }}>
             <MenuHead>Where to search</MenuHead>
             {COUNTRY_OPTS.map(([id, label]) => (
               <MenuItem key={id} icon={<Check checked={(prefs?.countries || []).includes(id)} />}
@@ -499,13 +503,13 @@ export default function Jobs() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '8px 10px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <Label>Only these companies</Label>
-                <Input value={listToText(prefs?.companies)} ariaLabel="Only these companies" placeholder="any company"
-                  onChange={(v) => patch({ companies: textToList(v) })} />
+                <ListInput value={prefs?.companies} ariaLabel="Only these companies" placeholder="any company"
+                  onChange={(companies) => patch({ companies })} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <Label>Never these companies</Label>
-                <Input value={listToText(prefs?.excluded_companies)} ariaLabel="Excluded companies"
-                  onChange={(v) => patch({ excluded_companies: textToList(v) })} />
+                <ListInput value={prefs?.excluded_companies} ariaLabel="Excluded companies"
+                  onChange={(excluded_companies) => patch({ excluded_companies })} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <Label>Minimum salary</Label>

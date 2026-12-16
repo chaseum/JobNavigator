@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   COUNTRY_OPTS, DATE_OPTS, SPONSORSHIP_OPTS, YEARS_OPTS, listToText, textToList,
 } from '../jobPrefs'
@@ -29,6 +29,17 @@ function Chips({ options, selected, onToggle, ariaLabel }) {
       ))}
     </div>
   )
+}
+
+// A comma separated list. The text being typed is kept as typed: re-drawing it from
+// the parsed list would eat each trailing comma or space, so "New York" came out
+// as "NewYork" and a second entry could not be started.
+export function ListInput({ value, onChange, ...rest }) {
+  const [text, setText] = useState(listToText(value))
+  useEffect(() => {
+    setText((t) => (listToText(textToList(t)) === listToText(value) ? t : listToText(value)))
+  }, [value])
+  return <Input {...rest} value={text} onChange={(v) => { setText(v); onChange(textToList(v)) }} />
 }
 
 /**
@@ -86,23 +97,23 @@ export default function JobPreferencesForm({ prefs, taxonomy, patch, toggle, com
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <Label>Locations</Label>
         <Helper size="xs">Cities or states, comma separated. Leave empty for anywhere in the countries above.</Helper>
-        <Input value={listToText(prefs.locations)} width="420px" ariaLabel="Locations"
+        <ListInput value={prefs.locations} width="420px" ariaLabel="Locations"
           placeholder="Seattle, WA, New York"
-          onChange={(v) => patch({ locations: textToList(v) })} />
+          onChange={(locations) => patch({ locations })} />
       </div>
 
       {!compact && (
         <>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <Label>Only these companies</Label>
-            <Input value={listToText(prefs.companies)} width="420px" ariaLabel="Only these companies"
+            <ListInput value={prefs.companies} width="420px" ariaLabel="Only these companies"
               placeholder="empty = any company"
-              onChange={(v) => patch({ companies: textToList(v) })} />
+              onChange={(companies) => patch({ companies })} />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <Label>Never these companies</Label>
-            <Input value={listToText(prefs.excluded_companies)} width="420px" ariaLabel="Excluded companies"
-              onChange={(v) => patch({ excluded_companies: textToList(v) })} />
+            <ListInput value={prefs.excluded_companies} width="420px" ariaLabel="Excluded companies"
+              onChange={(excluded_companies) => patch({ excluded_companies })} />
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18 }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
