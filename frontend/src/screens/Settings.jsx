@@ -370,7 +370,7 @@ export default function Settings() {
         SEL('Résumé template', 'LaTeX template folder under backend/resume/templates.', 'resume_template',
           [['jakes', "Jake's Resume"], ['default', 'Plain single column']], { dflt: 'jakes', w: '240px' }),
         SEL('Résumé for jobs with none accepted', 'What autofill uploads when the job has no accepted résumé.', 'autofill_resume_fallback',
-          [['none', 'Upload nothing'], ['latest', 'Latest accepted résumé']], { dflt: 'none', w: '260px' }),
+          [['none', 'Upload nothing'], ['latest', 'Latest accepted base résumé']], { dflt: 'none', w: '260px' }),
         SEL('Overleaf', 'Optional editor destination; the local LaTeX version stays authoritative.', 'overleaf_mode',
           [['disabled', 'Disabled'], ['export', 'Export (.tex, PDF, ZIP downloads)'], ['git', 'Git remote']], { dflt: 'disabled', w: '280px' }),
         B('Overleaf Git URL', 'https://git.overleaf.com/<project id>. The token goes in OVERLEAF_GIT_TOKEN (.env), never here.', 'overleaf_git_remote',

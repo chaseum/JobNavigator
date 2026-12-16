@@ -39,7 +39,13 @@ def base_version(db, role_family: str | None = None):
         found = newest(base.filter(ResumeVersion.role_family == role_family))
         if found is not None:
             return found
-    return newest(base)
+    return newest(base.filter(ResumeVersion.role_family.is_(None))) or newest(base)
+
+
+def _family(db, rec) -> str | None:
+    """The family the job screen shows: the saved one, else what the classifier says now."""
+    from backend.copilot import role_families as RF
+    return rec.role_family or RF.classify(rec.analysis or {}, db)["family"]
 
 
 def tailored_version(db, job_id):
@@ -76,7 +82,7 @@ def audit_job(job_id, version_ids=None) -> dict:
             return {}
         _, facts_by_ref, _ = evidence_context(db)
         targets = ([db.get(ResumeVersion, vid) for vid in version_ids] if version_ids
-                   else [base_version(db), tailored_version(db, job_id)])
+                   else [base_version(db, _family(db, rec)), tailored_version(db, job_id)])
         out = {}
         for v in (t for t in targets if t is not None):
             out[str(v.id)] = compute(db, rec, v, facts_by_ref)
@@ -102,7 +108,7 @@ def workspace(db, job_id, rec, base_id=None) -> dict | None:
     _, facts_by_ref, _ = evidence_context(db)
     tail = tailored_version(db, job_id)
     base = (db.get(ResumeVersion, base_id) if base_id else None) or (
-        db.get(ResumeVersion, tail.base_version_id) if tail is not None and tail.base_version_id else None) or base_version(db)
+        db.get(ResumeVersion, tail.base_version_id) if tail is not None and tail.base_version_id else None) or base_version(db, _family(db, rec))
     out = {"base_version": _version_summary(base), "tailored_version": _version_summary(tail), "base": None, "tailored": None,
            "comparison": None, "disclaimer": AP.DISCLAIMER, "target": AP.TARGET}
     for key, v in (("base", base), ("tailored", tail)):

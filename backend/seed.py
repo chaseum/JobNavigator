@@ -95,7 +95,7 @@ DEFAULT_SETTINGS = {
     "resume_skill_ordering": ("relevance", "Skill order: relevance (to the job) or profile (your order)"),
     "resume_section_order": (json.dumps(["education", "experience", "research", "projects", "skills", "certifications"]),
                              "Résumé section order (JSON list)"),
-    "autofill_resume_fallback": ("none", "When a job has no accepted résumé: none (upload nothing) or latest (latest accepted résumé)"),
+    "autofill_resume_fallback": ("none", "When a job has no accepted résumé: none (upload nothing) or latest (latest accepted base résumé)"),
     "overleaf_mode": ("disabled", "Overleaf integration: disabled, export, or git"),
     "overleaf_git_remote": ("", "Overleaf Git URL (https://git.overleaf.com/<project id>). The token comes from the OVERLEAF_GIT_TOKEN env var and is never stored"),
     "llm_api_key": ("", "API key for API-backed providers (not needed for subscription CLIs or Ollama)"),

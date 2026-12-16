@@ -150,3 +150,24 @@ def test_role_family_bases_are_listed_with_their_current_base(api_client, test_d
     assert ids[:3] == ["software_engineering", "product", "data_ml"]
     assert all(f["base"] is None for f in out["families"]), "nothing generated yet"
     assert all(f["label"] for f in out["families"])
+
+
+def test_a_job_is_audited_against_its_role_family_base(test_db):
+    from datetime import timedelta
+    from backend.copilot import resume_audits as RA
+    from backend.models.db import JobAnalysisRecord, ResumeVersion, utcnow
+
+    def base(family, age):
+        v = ResumeVersion(kind="base", status="accepted", accepted_at=utcnow() - timedelta(hours=age), resume_json={}, role_family=family)
+        test_db.add(v)
+        test_db.commit()
+        return v.id
+    universal, swe, product = base(None, 3), base("software_engineering", 2), base("product", 1)
+
+    rec = JobAnalysisRecord(analysis={"requirements": [], "title": "Software Engineer"}, evidence=[])
+    shown = lambda: RA.workspace(test_db, None, rec)["base_version"]["id"]
+    assert shown() == str(swe)                       # not classified yet: what the picker shows
+    rec.role_family = "product"
+    assert shown() == str(product)                   # the user's choice
+    rec.role_family = "data_ml"
+    assert shown() == str(universal)                 # no base of its own: the universal one, not the newest family's

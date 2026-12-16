@@ -465,7 +465,7 @@ function BulletReview({ b, claim, version, requirements, factHeadlines, onAction
         {editing && (
           <div style={{ display: 'flex', gap: 6 }}>
             <Textarea rows={2} value={text} onChange={setText} style={{ flex: 1 }} />
-            <Button size="sm" busy={busy} onClick={async () => { await onAction(b.id, 'edit', text); setEditing(false) }}>Save</Button>
+            <Button size="sm" busy={busy} onClick={async () => { if (await onAction(b.id, 'edit', text)) setEditing(false) }}>Save</Button>
           </div>
         )}
         {inspect && (
@@ -501,7 +501,7 @@ export function ResumeReview({ versionId, factHeadlines, onChanged, pushToast, o
   if (!v) return <Helper><Spinner /> Loading résumé…</Helper>
   const run = async (fn, ok) => {
     setBusy(true)
-    try { await fn(); if (ok) pushToast({ kind: 'success', msg: ok }); await load(); onChanged?.() } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Request failed') }) } finally { setBusy(false) }
+    try { await fn(); if (ok) pushToast({ kind: 'success', msg: ok }); await load(); onChanged?.(); return true } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Request failed') }); return false } finally { setBusy(false) }
   }
   const onAction = (bid, action, text) => run(() => (action === 'regenerate'
     ? api.post(`/resume-versions/${v.id}/bullets/${encodeURIComponent(bid)}/regenerate`)
@@ -615,7 +615,7 @@ function RoleFamilyPicker({ rf, jobId, onChanged, pushToast }) {
   )
 }
 
-function ResumeTab({ ws, versions, selected, setSelected, reviewKey, busy, onAnalyze, onRematch, onGenerate, onAudit, auditing, onCreateBase, creatingBase,
+function ResumeTab({ ws, versions, selected, setSelected, busy, onAnalyze, onRematch, onGenerate, onAudit, auditing, onCreateBase, creatingBase,
   factHeadlines, headlines, entries, onContextSaved, onChanged, pushToast }) {
   const [which, setWhich] = useState('base')
   if (!ws.analysis) {
@@ -657,7 +657,7 @@ function ResumeTab({ ws, versions, selected, setSelected, reviewKey, busy, onAna
         </div>
       )}
       {selected
-        ? <ResumeReview key={`${selected}:${reviewKey}`} versionId={selected} factHeadlines={factHeadlines} onChanged={onChanged} pushToast={pushToast} onRegenerate={onGenerate} regenerating={busy} />
+        ? <ResumeReview key={selected} versionId={selected} factHeadlines={factHeadlines} onChanged={onChanged} pushToast={pushToast} onRegenerate={onGenerate} regenerating={busy} />
         : versions.length > 0 && <Helper>Every version for this job was rejected. <Button size="xs" busy={busy} onClick={onGenerate} style={{ display: 'inline-flex', marginLeft: 6 }}>Generate a new one</Button></Helper>}
     </>
   )
@@ -669,7 +669,7 @@ function ApplicationTab({ ws, job, versions, acceptedBase, onChanged, pushToast,
   const [busy, setBusy] = useState(false)
   const app = ws.application
   const tailored = versions.find((x) => x.status === 'accepted')
-  const upload = tailored || acceptedBase
+  const upload = tailored || (ws.autofill_uses_base ? acceptedBase : null)
   const markApplied = async () => {
     setBusy(true)
     try {
@@ -698,7 +698,7 @@ function ApplicationTab({ ws, job, versions, acceptedBase, onChanged, pushToast,
                 {tailored ? 'Tailored résumé for this job' : 'Base résumé (no accepted tailored version for this job)'}
                 <Helper> · accepted {ago(upload.accepted_at)}</Helper>
               </span>
-            ) : <span style={{ fontSize: 'var(--t-13)', color: 'var(--warn)' }}>No accepted résumé. Autofill has nothing to upload.</span>}
+            ) : <span style={{ fontSize: 'var(--t-13)', color: 'var(--warn)' }}>No accepted résumé for this job. Autofill uploads nothing{acceptedBase ? ' unless Settings › Resume allows the base résumé' : ''}.</span>}
           </div>
           {upload?.pages ? <Button size="xs" variant="secondary" href={`/api/resume-versions/${upload.id}/pdf`} target="_blank">PDF ↗</Button> : null}
           {!tailored && <Button size="xs" variant="secondary" onClick={goResume}>Tailor for this job</Button>}
@@ -734,16 +734,15 @@ export default function JobDetail() {
   const [auditing, setAuditing] = useState(false)
   const [creatingBase, setCreatingBase] = useState(false)
   const [pending, setPending] = useState([])   // [{run_id, type, label}]
-  const [reviewKey, setReviewKey] = useState(0)
   const [loadErr, setLoadErr] = useState(false)
   const { toasts, push: pushToast, dismiss } = useToasts()
   useTitle(ws?.job ? `${ws.job.title} — ${ws.job.company}` : 'Job')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ newest } = {}) => {
     try {
       const [w, vs] = await Promise.all([api.get(`/copilot/jobs/${id}`), api.get('/resume-versions', { params: { job_id: id } })])
       setWs(w.data); setVersions(vs.data); setLoadErr(false)
-      setSelected((cur) => (cur && vs.data.some((x) => x.id === cur) ? cur : (vs.data.find((x) => x.status !== 'rejected') || {}).id || null))
+      setSelected((cur) => (!newest && cur && vs.data.some((x) => x.id === cur) ? cur : (vs.data.find((x) => x.status !== 'rejected') || {}).id || null))
     } catch (e) { setLoadErr(true); pushToast({ kind: 'error', msg: errMsg(e, 'Could not load this job') }) }
   }, [id, pushToast])
   const loadJob = useCallback(() => api.get(`/jobs/${id}`).then(({ data }) => setJob(data)).catch(() => { /* the header falls back to the workspace fields */ }), [id])
@@ -761,15 +760,18 @@ export default function JobDetail() {
     if (!pending.length && !(ws?.running?.length)) return undefined
     const t = setInterval(async () => {
       const still = []
+      let drafted = false
       for (const p of pendingRef.current) {
         const out = await fetchRunOutcome(p.run_id, p.type)
         if (!out || out.status === 'running') still.push(p)
         else if (runFailed(out)) pushToast({ kind: 'error', msg: `${p.label} failed — ${runFailureReason(out)}` })
-        else pushToast({ kind: 'success', msg: out.result_summary || `${p.label} finished` })
+        else {
+          pushToast({ kind: 'success', msg: out.result_summary || `${p.label} finished` })
+          if (p.type === 'copilot_resume') drafted = true
+        }
       }
       setPending(still)
-      await load()
-      setReviewKey((k) => k + 1)
+      await load({ newest: drafted })   // a new draft is shown; otherwise the open review keeps its edits
     }, 2500)
     return () => clearInterval(t)
   }, [pending.length, ws?.running?.length, load, pushToast])
@@ -882,7 +884,7 @@ export default function JobDetail() {
         <div id="job-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`} style={{ maxWidth: 1080, margin: '0 auto', padding: '16px 24px 40px', display: 'flex', flexDirection: 'column', gap: 12 }}>
           {tab === 'overview' && <Overview ws={ws} job={job} busy={busy} profile={profile} onAnalyze={analyze} onRematch={rematch} goEvidence={() => setTab('evidence')} />}
           {tab === 'resume' && (
-            <ResumeTab ws={ws} versions={versions} selected={selected} setSelected={setSelected} reviewKey={reviewKey} busy={busy}
+            <ResumeTab ws={ws} versions={versions} selected={selected} setSelected={setSelected} busy={busy}
               onAnalyze={analyze} onRematch={rematch} onGenerate={generate} onAudit={auditNow} auditing={auditing} onCreateBase={createBase} creatingBase={creatingBase}
               factHeadlines={factHeadlines} headlines={headlines} entries={contextEntries} onContextSaved={reloadProfile} onChanged={load} pushToast={pushToast} />
           )}

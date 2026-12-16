@@ -156,6 +156,26 @@ def test_only_an_accepted_resume_is_offered_or_uploaded(api_client, test_db):
     assert base64.b64decode(pdf["base64"]) == b"%PDF-1.4 ok" and pdf["filename"] == "Ada_Lovelace_Resume.pdf"
 
 
+def test_the_fallback_never_offers_a_resume_tailored_for_another_job(api_client, test_db):
+    from backend.models.db import Job, ResumeVersion, Setting, utcnow
+    job, _ = _job_with_versions(test_db)
+    other = Job(external_id="other", company="Globex", title="Engineer", url="https://jobs.lever.co/globex/1")
+    test_db.add(other)
+    test_db.flush()
+    base = ResumeVersion(kind="base", status="accepted", accepted_at=utcnow(), resume_json={}, pdf=b"%PDF")
+    test_db.add(base)
+    test_db.commit()
+    test_db.add(ResumeVersion(job_id=other.id, kind="tailored", status="accepted", accepted_at=utcnow(), resume_json={}, pdf=b"%PDF"))
+    test_db.commit()
+    offered = lambda: api_client.post("/api/autofill/job-context", json={"url": job.url}).json()["resume_version"]
+    workspace = lambda: api_client.get(f"/api/copilot/jobs/{job.id}").json()["autofill_uses_base"]
+
+    assert offered() is None and workspace() is False   # the default uploads nothing
+    test_db.add(Setting(key="autofill_resume_fallback", value="latest"))
+    test_db.commit()
+    assert offered()["id"] == str(base.id) and offered()["fallback"] is True and workspace() is True
+
+
 def test_fill_records_ready_to_apply_and_applied_moves_it_on(api_client, test_db):
     _persona(test_db)
     job, draft = _job_with_versions(test_db)

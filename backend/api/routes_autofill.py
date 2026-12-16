@@ -561,7 +561,7 @@ def _accepted_resume_for(db, job):
     from backend.copilot.versions import latest_accepted
     v = latest_accepted(db, job_id=job.id) if job is not None else None
     if v is None and _setting(db, "autofill_resume_fallback", "none") == "latest":
-        v = latest_accepted(db)
+        v = latest_accepted(db, kind="base")   # never one tailored for another job
         return v, v is not None
     return v, False
 

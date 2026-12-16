@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from backend.api.routes_autofill import _setting
 from backend.copilot import facts as F
 from backend.copilot.analysis import latest_record, run_analysis, run_match
 from backend.job_monitor import JobAlreadyRunningError, is_running, launch_background
@@ -140,6 +141,7 @@ def job_workspace(job_id: str, base_version_id: str | None = None, db: Session =
         "stale": False, "outdated": False,
         "running": [k for k in ("copilot_analyze", "copilot_match") if is_running(k, str(job_id))],
         "application": {"id": str(app.id), "status": app.status} if app else None,
+        "autofill_uses_base": _setting(db, "autofill_resume_fallback", "none") == "latest",
     }
     if rec is None:
         out["needs_job_details"] = needs_details
