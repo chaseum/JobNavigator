@@ -83,7 +83,7 @@ def update_persona(updates: dict, db: Session = Depends(get_db)):
 # there's no title key (see autofill_schema.py ANSWER_SCHEMA), so `title` is dropped.
 _EMAIL_RE = re.compile(r"[\w.+%-]+@[\w-]+\.[\w.-]+")
 # a phone is digits with the usual separators — no letters, at least 7 digits
-_PHONE_RE = re.compile(r"^\+?[\d][\d\s().+/-]{5,}$")
+_PHONE_RE = re.compile(r"^\+?\(?\d[\d\s().+/-]{5,}$")
 # deliberately no bare "site": it is a substring of real place names (Yosemite),
 # and a location line is exactly what the fall-through below has to catch.
 _LINK_WORDS = ("portfolio", "website", "web site", "homepage", "blog", "www.", "http")

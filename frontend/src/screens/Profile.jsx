@@ -416,7 +416,9 @@ export default function Profile() {
   const saveIdentity = async (node, key, value) => {
     const next = { ...((prof?.identity || {})[node] || {}) }
     if (value === undefined) delete next[key]; else next[key] = value
-    try { await api.patch('/persona', { [node]: next }); await load() } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not save') }) }
+    // at once, or tabbing to the next field builds its save from a node without this answer
+    setProf((p) => (p ? { ...p, identity: { ...p.identity, [node]: next } } : p))
+    try { await api.patch('/persona', { [node]: next }); await load() } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not save') }); load() }
   }
 
   const facts = prof?.facts || []
@@ -502,7 +504,7 @@ export default function Profile() {
               ) : <DashedAdd big onClick={() => setAdding(true)}>+ Add {(FACT_SECTIONS.find(([k]) => k === section) || [])[1]}</DashedAdd>}
             </>
           ) : (
-            <IdentityForm key={section + prof.profile_version} section={section} identity={prof.identity} onSave={saveIdentity} />
+            <IdentityForm key={section} section={section} identity={prof.identity} onSave={saveIdentity} />
           )}
         </div>
       </div>

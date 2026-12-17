@@ -96,6 +96,8 @@ const toPairs = (e) => {
   return Object.keys(e).filter((k) => k !== '').map((k) => ({ question: k, answer: String(e[k] ?? '') }))
 }
 
+const hasBlank = (bank) => Array.isArray(bank) && bank.some((e) => toPairs(e).some((x) => !x.question.trim() && !x.answer.trim()))
+
 // layout only — the type (uppercase 10/15px · .13em · --label-ink) comes from Label
 const FIELD_LABEL = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }
 // Thin wrapper over ui.jsx's Select that keeps the "— not answered" row: clearing an
@@ -191,6 +193,20 @@ export default function Persona() {
     window.addEventListener('beforeunload', flushPending)
     return () => { window.removeEventListener('beforeunload', flushPending); flushPending(); clearTimeout(flashTimer.current) }
   }, [flushPending])
+
+  // The extension adds answers from another tab while this one is open, and a save here replaces
+  // the whole bank. Pick them up on return, unless a row here is unsaved or still blank.
+  useEffect(() => {
+    const onFocus = async () => {
+      if (timers.current.qa_bank) return
+      try {
+        const { data } = await api.get('/persona')
+        if (data && !timers.current.qa_bank) setP((prev) => (prev && !hasBlank(prev.qa_bank) ? { ...prev, qa_bank: data.qa_bank } : prev))
+      } catch { /* silent: the loaded copy stays; the next return tries again */ }
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
 
   const flash = useCallback(() => {
     setSaved(true)

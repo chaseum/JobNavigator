@@ -315,6 +315,11 @@ def test_contact_heuristics_without_labels():
     assert out == {**out, "city": "New York", "state": "NY"}
 
 
+def test_phone_may_open_with_a_bracket():
+    from backend.api.routes_persona import _contact_from_header
+    assert _contact_from_header({"contact_items": [{"text": "(617) 555-0142"}]}) == {"phone": "(617) 555-0142"}
+
+
 def test_contact_heuristics_ignore_junk():
     from backend.api.routes_persona import _contact_from_header
     out = _contact_from_header({"name": "", "contact_items": ["not-a-dict", {}, None]})
