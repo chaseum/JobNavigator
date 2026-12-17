@@ -458,15 +458,20 @@ def update_application(app_id: str, updates: dict, db: Session = Depends(get_db)
         # skips logging it, so skip updated_at too — bumping it would reset the ageing signal.
         del updates["status"]
     for key, value in updates.items():
-        if key in allowed:
+        # leaving an untouched notes box re-sends it; that is not activity either
+        if key in allowed and (value or None) != (getattr(app, key) or None):
             setattr(app, key, value)
             changed = True
     if changed:
         app.updated_at = utcnow()
     db.commit()
-    from backend.models.db import build_company_lookup
+    from backend.models.db import build_company_lookup, Resume, CoverLetter
     lookup = build_company_lookup(db)
-    return _app_to_dict(app, lookup)
+    # the screen merges this row over the listed one, so it must name the same résumé and letter
+    tailored = (db.query(Resume).filter(Resume.job_id == app.job_id, Resume.is_base == False)  # noqa: E712
+                .order_by(Resume.updated_at.desc()).first())
+    has_letter = db.query(CoverLetter.id).filter(CoverLetter.job_id == app.job_id).first() is not None
+    return _app_to_dict(app, lookup, tailored, has_letter)
 
 
 @router.delete("/{app_id}")

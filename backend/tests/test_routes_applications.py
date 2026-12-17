@@ -222,3 +222,24 @@ async def test_fetch_and_store_description_writes_the_job(test_db, monkeypatch):
 
     test_db.expire_all()
     assert test_db.query(Job).filter(Job.id == job.id).first().description == SAMPLE_JD
+
+
+def test_patch_keeps_the_resume_and_letter_and_ignores_unchanged_notes(api_client, test_db):
+    """The screen merges the PATCH reply over the row, and leaving the notes box always re-sends it."""
+    import uuid
+    from datetime import timedelta
+    from backend.models.db import Application, CoverLetter, Resume, utcnow
+    _seed_first_run(test_db)
+    made = api_client.post("/api/applications", json={"company": "Acme", "title": "PM", "url": "https://acme.com/jobs/9"}).json()
+    job_id = uuid.UUID(made["job_id"])
+    test_db.add(Resume(name="PM for Acme", is_base=False, job_id=job_id, template="garamond_alt", json_data={}))
+    test_db.add(CoverLetter(name="Letter", job_id=job_id))
+    test_db.query(Application).update({"updated_at": utcnow() - timedelta(days=9)})
+    test_db.commit()
+    listed = api_client.get("/api/applications").json()["applications"][0]
+
+    same = api_client.patch(f"/api/applications/{made['id']}", json={"notes": ""}).json()
+    assert same["updated_at"] == listed["updated_at"]
+    assert (same["tailored_resume_name"], same["has_cover_letter"]) == ("PM for Acme", True)
+
+    assert api_client.patch(f"/api/applications/{made['id']}", json={"notes": "x"}).json()["updated_at"] != listed["updated_at"]

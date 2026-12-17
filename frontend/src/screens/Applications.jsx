@@ -65,7 +65,8 @@ const LOG_JOB_STATUSES = ['new', 'saved']
 const LOG_STATUSES = [
   { id: 'new', label: 'New', hint: 'Feed only — decide later' },
   { id: 'saved', label: 'Saved', hint: 'Feed only — shortlisted' },
-  ...STAGES.filter((s) => s.id !== 'rejected'),
+  // logged applications were made elsewhere, so the stages before submitting do not apply
+  ...STAGES.slice(STAGES.findIndex((s) => s.id === 'applied')).filter((s) => s.id !== 'rejected'),
 ]
 const SORTS = [['recent', 'Recent activity'], ['oldest', 'Waiting longest'], ['company', 'Company name']]
 const isStale = (a) => daysSince(a.updated_at) > 7 && ['applied', 'oa', 'recruiter_screen', 'interview', 'final'].includes(a.status)
@@ -105,7 +106,9 @@ export default function Applications() {
   const [logOpen, setLogOpen] = useState(false)
   const timers = useRef([])
   const notesTimer = useRef(null)
-  useEffect(() => () => { timers.current.forEach(clearTimeout); clearTimeout(notesTimer.current) }, [])
+  const notesSave = useRef(null)   // the debounced save not yet sent; leaving the screen sends it
+  const prepSeq = useRef(0)
+  useEffect(() => () => { timers.current.forEach(clearTimeout); clearTimeout(notesTimer.current); notesSave.current?.() }, [])
   // load() sequence guard: a slow full-list reload landing after a newer one must not
   // stomp the newer response. patchSeq is the same idea per-row, for `patch()` below.
   const loadSeq = useRef(0)
@@ -145,6 +148,7 @@ export default function Applications() {
   useEffect(() => { setIntForm(false); setIntWhat(''); setIntWhen(''); setIntWhere(''); setIntPrep(''); setEditIv(null) }, [sel])
 
   const closeAll = () => { setOpenFlt(null); setMenuOpen(false) }
+  const closePrep = () => { prepSeq.current++; setPrep(null) }   // a reply still on its way must not reopen it
   const logDirty = useRef(false)   // typed fields survive a stray Escape
   // styled dialog, not the browser's; every handler here is a setter or ref,
   // so the once-registered Escape effect below keeps working.
@@ -160,7 +164,7 @@ export default function Applications() {
   }, [])
   // Escape closes filter menus, prep, interview edit and Log (its dirty-discard confirm still fires) via the shared hook, which claims the event.
   // Gated on !confirm so ConfirmDialog's own Escape wins while open; closeLog() is gated on logOpen so a stale dirty flag can't fire the discard confirm with no form open.
-  useEscape(() => { closeAll(); setPrep(null); setEditIv(null); setIntForm(false); if (logOpen) closeLog() }, !confirm)
+  useEscape(() => { closeAll(); closePrep(); setEditIv(null); setIntForm(false); if (logOpen) closeLog() }, !confirm)
 
   // ── derived ──
   const nInterview = apps.filter((a) => a.status === 'interview').length
@@ -181,7 +185,7 @@ export default function Applications() {
     apps.forEach((a) => {
       const c = companyOf(a)
       const e = m.get(c) || { n: 0, live: false }
-      e.n += 1; if (a.status !== 'rejected') e.live = true
+      e.n += 1; if (!['rejected', 'withdrawn'].includes(a.status)) e.live = true
       m.set(c, e)
     })
     const byName = (x, y) => x[0].localeCompare(y[0])
@@ -231,13 +235,14 @@ export default function Applications() {
   const saveNotes = useCallback((id, value, now) => {
     clearTimeout(notesTimer.current)
     const run = () => {
+      notesSave.current = null
       const seq = (patchSeq.current[id] = (patchSeq.current[id] || 0) + 1)
       setApps((p) => p.map((a) => (a.id === id ? { ...a, notes: value } : a)))
       api.patch(`/applications/${id}`, { notes: value })
         .then(({ data }) => { if (patchSeq.current[id] === seq) setApps((p) => p.map((a) => (a.id === id ? { ...a, ...data } : a))) })   // the row's age follows the server's updated_at
         .catch((e) => { console.error(e); pushToast({ kind: 'error', msg: 'Could not save notes' + errSuffix(e) }) })
     }
-    if (now) run(); else notesTimer.current = setTimeout(run, 700)
+    if (now) run(); else { notesSave.current = run; notesTimer.current = setTimeout(run, 700) }
   }, [pushToast])
 
   const remove = (a) => {
@@ -314,9 +319,11 @@ export default function Applications() {
   }
   const openPrep = async () => {
     if (!d) return
+    const seq = ++prepSeq.current
     closeAll(); setPrep('loading'); setCopied(false)
-    try { const { data } = await api.get(`/applications/${d.id}/prep`); setPrep({ text: data.text }) }
+    try { const { data } = await api.get(`/applications/${d.id}/prep`); if (seq === prepSeq.current) setPrep({ text: data.text }) }
     catch (e) {
+      if (seq !== prepSeq.current) return
       console.error(e)
       setPrep({ text: `Could not build the prep handover: ${e.message}${errSuffix(e)}`, failed: true })
       pushToast({ kind: 'error', msg: 'Could not build the prep handover' + errSuffix(e) })
@@ -333,6 +340,11 @@ export default function Applications() {
       console.error(e)
       pushToast({ kind: 'error', msg: 'Could not copy — select the text and copy it manually' })
     }
+  }
+
+  const openLetter = async () => {
+    try { const { data } = await api.get('/cover-letters', { params: { job_id: d.job_id } }); if (data?.[0]) navigate(`/cover-letters/${data[0].id}`) }   // newest first
+    catch (e) { console.error(e); pushToast({ kind: 'error', msg: 'Could not open the cover letter' + errSuffix(e) }) }
   }
 
   // history from real status_transitions + the Gmail timestamp
@@ -386,7 +398,7 @@ export default function Applications() {
                 const first = band === 'closed' && i === 0 && companyOpts.live.length > 0
                 return (
                   <MenuItem key={name} ellipsis hint={e.n} hintMono divider={first}
-                    title={band === 'closed' ? 'Every application here is rejected' : undefined}
+                    title={band === 'closed' ? 'Every application here is closed' : undefined}
                     onClick={() => setCompanies((p) => on ? p.filter((x) => x !== name) : [...p, name])}
                     style={{ ...(band === 'closed' ? { color: 'var(--muted)' } : null), ...(first ? { marginTop: 5, paddingTop: 10 } : null) }}
                     icon={<Check checked={on} />}>
@@ -497,7 +509,7 @@ export default function Applications() {
         {/* detail */}
         {d ? <Detail d={d} history={history} menuOpen={menuOpen} setMenuOpen={setMenuOpen}
           onStage={(s) => patch(d.id, { status: s })} onNotes={(v, now) => saveNotes(d.id, v, now)}
-          onDelete={() => remove(d)} navigate={navigate}
+          onDelete={() => remove(d)} onLetter={openLetter} navigate={navigate}
           intForm={intForm} setIntForm={setIntForm} intWhat={intWhat} setIntWhat={setIntWhat}
           intWhen={intWhen} setIntWhen={setIntWhen} intWhere={intWhere} setIntWhere={setIntWhere}
           intPrep={intPrep} setIntPrep={setIntPrep} intBusy={intBusy}
@@ -510,7 +522,7 @@ export default function Applications() {
           : <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--surface)', color: 'var(--muted)', fontSize: 13 }}>{loaded ? 'Select an application.' : <Spinner />}</div>}
       </div>
 
-      {prep && <PrepModal prep={prep} company={d ? companyOf(d) : ''} copied={copied} onCopy={copyPrep} onClose={() => setPrep(null)} />}
+      {prep && <PrepModal prep={prep} company={d ? companyOf(d) : ''} copied={copied} onCopy={copyPrep} onClose={closePrep} />}
       {/* dropLog(), not a bare setLogOpen(false): a save unmounts the form, so the dirty flag
           must go with it or the next Escape offers to discard a form that no longer exists. */}
       {/* the first load(id) forces open the just-logged application (nothing else could be
@@ -527,7 +539,7 @@ export default function Applications() {
 }
 
 // ── detail pane ──────────────────────────────────────────────────────────────
-function Detail({ d, history, menuOpen, setMenuOpen, onStage, onNotes, onDelete, navigate,
+function Detail({ d, history, menuOpen, setMenuOpen, onStage, onNotes, onDelete, onLetter, navigate,
                   intForm, setIntForm, intWhat, setIntWhat, intWhen, setIntWhen,
                   intWhere, setIntWhere, intPrep, setIntPrep, intBusy,
                   // interview editor state lives in the parent (its Escape handler clears it); Detail is a
@@ -579,7 +591,7 @@ function Detail({ d, history, menuOpen, setMenuOpen, onStage, onNotes, onDelete,
             {menuOpen && (
               <Menu ariaLabel="Application actions" onDismiss={() => setMenuOpen(false)} style={{ ...POPOVER, right: 0, marginTop: 4, width: 226, textAlign: 'left' }}>
                 {[['☰', 'View job in feed', () => navigate(`/feed?job=${d.job_id}`)],
-                  ...(d.has_cover_letter ? [['✎', 'Open cover letter', () => navigate(`/cover-letters?job=${d.job_id}`)]] : [])].map(([g, label, act]) => (
+                  ...(d.has_cover_letter ? [['✎', 'Open cover letter', onLetter]] : [])].map(([g, label, act]) => (
                   <MenuItem key={label} icon={g} onClick={() => { setMenuOpen(false); act() }}>{label}</MenuItem>
                 ))}
                 <MenuItem danger icon="✕" onClick={onDelete}>Delete application</MenuItem>
