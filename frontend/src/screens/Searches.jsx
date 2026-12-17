@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import api from '../api'
 import { useToasts, ToastStack } from '../Toast'
 import ConfirmDialog from '../ConfirmDialog'
-import { useSettled, useWarm, NBSP, DASH } from '../hooks'
+import { useEscape, useSettled, useWarm, NBSP, DASH } from '../hooks'
 import { Button, Card, Check, CopyGlyph, Dot, FlaskGlyph, FooterRow, HeaderRow, Heading, Helper, IconButton, Input, Label, Link, Menu, MenuItem, ModalPanel, PageTitle, Pill, Rule, Segmented, Select, Spinner, TableHead } from '../ui'
 import '../theme.css'
 
@@ -423,18 +423,18 @@ export default function Searches() {
 
   useEffect(() => {
     const onDoc = () => setMenuFor(null)
-    // Test modal is the top layer — Escape closes it alone; otherwise Escape closes
-    // whichever editor is open, resetting the New-search draft like Cancel does.
-    const onKey = (e) => {
-      if (e.key !== 'Escape') return
-      setMenuFor(null)
-      if (test) { setTest(null); writeTestRec(null); return }   // dismissed on purpose — don't restore it on the next load
-      if (editing) setEditing(null)
-      if (newOpen) { setNewOpen(false); setNewDraft(NEW_DRAFT) }
-    }
-    document.addEventListener('click', onDoc); document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey) }
-  }, [test, editing, newOpen])
+    document.addEventListener('click', onDoc)
+    return () => document.removeEventListener('click', onDoc)
+  }, [])
+  // Escape closes the top layer only: dialog, Test result, row menu, then whichever
+  // editor is open, resetting the New-search draft like Cancel does.
+  useEscape(() => {
+    if (confirm) { setConfirm(null); return }
+    if (test) { setTest(null); writeTestRec(null); return }   // dismissed on purpose — don't restore it on the next load
+    if (menuFor) { setMenuFor(null); return }
+    if (editing) setEditing(null)
+    if (newOpen) { setNewOpen(false); setNewDraft(NEW_DRAFT) }
+  })
 
   const nActive = searches.filter((s) => s.active).length
   // A hard-failed source is the most specific verdict, so it outranks the generic
@@ -538,7 +538,7 @@ export default function Searches() {
   }
   const duplicate = async (s) => {
     setMenuFor(null)
-    try { await api.post('/searches', { ...toPayload(draftOf(s)), name: `${s.name} (copy)` }); load(); loadAux(); bumpCounts() } catch (e) { fail(e, `Could not duplicate “${s.name}”`) }
+    try { await api.post('/searches', { ...toPayload(draftOf(s)), name: `${s.name} (copy)`, active: s.active }); load(); loadAux(); bumpCounts() } catch (e) { fail(e, `Could not duplicate “${s.name}”`) }
   }
 
   // Every landing point goes through here, so the outcome is both shown and parked.
@@ -577,7 +577,7 @@ export default function Searches() {
     setMenuFor(null); setTestingId(s.id); setTestTab('all')
     writeTestRec({ id: s.id, name: s.name })    // in flight, no run id yet (the inline modes never get one)
     try {
-      const res = await api.post(`/searches/${s.id}/test`, null, { timeout: 30000 })
+      const res = await api.post(`/searches/${s.id}/test`, null, { timeout: 300000 })   // a keyword test answers only once every board has
       if (res.status === 202 && res.data?.run_id) {
         writeTestRec({ id: s.id, name: s.name, runId: res.data.run_id })
         await pollTest(s.id, s.name, res.data.run_id)

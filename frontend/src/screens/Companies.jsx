@@ -4,7 +4,7 @@ import api from '../api'
 import { useToasts, ToastStack } from '../Toast'
 // shared dialog also serves résumé and cover-letter deletes, so it lives in its own file.
 import ConfirmDialog from '../ConfirmDialog'
-import { useSettled, useWarm, NBSP, DASH } from '../hooks'
+import { useEscape, useSettled, useWarm, NBSP, DASH } from '../hooks'
 import { Button, DashedAdd, Dot, Drawer as UiDrawer, FlaskGlyph, FooterRow, HeaderRow, Heading, Helper, IconButton, Input, Label, Link, Menu, MenuItem, ModalPanel, Mono, Notice, PageTitle, Pill, Row, Rule, SearchInput, Segmented, ShowMore, Spinner, TableHead, TableRow, Tag } from '../ui'
 import '../theme.css'
 
@@ -211,13 +211,21 @@ export default function Companies() {
   useEffect(() => { try { localStorage.setItem('company_query', query) } catch {} }, [query])
   useEffect(() => { try { localStorage.setItem('company_sort', sortBy) } catch {} }, [sortBy])
 
-  // close menus on outside click / escape
+  // close menus on outside click
   useEffect(() => {
     const onDoc = () => { setSortOpen(false); setMenuId(null) }
-    const onKey = (e) => { if (e.key === 'Escape') { setSortOpen(false); setMenuId(null); setAddOpen(false); setTest(null); setConfirm(null); if (drawerRef.current) closeDrawer() } }
-    document.addEventListener('click', onDoc); document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('click', onDoc); document.removeEventListener('keydown', onKey) }
+    document.addEventListener('click', onDoc)
+    return () => document.removeEventListener('click', onDoc)
   }, [])
+  // Escape closes the top layer only. Never gated: registered at mount, it runs before the
+  // drawer's and the dialogs' own listeners and claims the key for whichever is on top.
+  useEscape(() => {
+    if (confirm) setConfirm(null)
+    else if (test) setTest(null)
+    else if (addOpen) setAddOpen(false)
+    else if (sortOpen || menuId !== null) { setSortOpen(false); setMenuId(null) }
+    else if (drawer) closeDrawer()
+  })
 
   // ── derived ──
   const tierKey = (c) => (c.tier == null ? 'none' : String(c.tier))
@@ -292,7 +300,7 @@ export default function Companies() {
     const failed = results.filter((r) => r.status === 'rejected').length
     if (failed) pushToast({ kind: 'error', msg: `Could not update ${failed} of ${targets.length} companies` })
     else pushToast({ kind: 'success', msg: `${targets.length} companies made ${active ? 'active' : 'inactive'}` })
-    fetchCompanies()
+    fetchCompanies(); bumpCounts()
   }
   const runScrape = async (id) => {
     if (scraping[id]) return
@@ -320,7 +328,7 @@ export default function Companies() {
   // the button left it open (R4-T2A-15).
   const deleteCompany = (c) => setConfirm({ title: `Delete ${c.name}?`, body: 'Jobs already found are kept.', label: 'Delete', danger: true, onConfirm: async () => {   // styled, not window.confirm
     setConfirm(null)
-    try { await api.delete(`/companies/${c.id}`); setMenuId(null); setDrawer(null); fetchCompanies(); pushToast({ kind: 'success', msg: `${c.name} deleted` }) }
+    try { await api.delete(`/companies/${c.id}`); setMenuId(null); setDrawer(null); fetchCompanies(); bumpCounts(); pushToast({ kind: 'success', msg: `${c.name} deleted` }) }
     catch (e) { console.error(e); pushToast({ kind: 'error', msg: `Could not delete ${c.name}` + errSuffix(e) }) }
   } })
 
@@ -360,7 +368,7 @@ export default function Companies() {
       selected_resume_ids: [...(c.selected_resume_ids || [])],
       tier: c.tier, scrape_interval_minutes: c.scrape_interval_minutes ?? '',
       wait_for_selector: c.wait_for_selector || '', max_pages: c.max_pages ?? 5,
-      h1b_slug: c.h1b_slug || '', active: c.active,
+      h1b_slug: c.h1b_slug || '',
   })
   // 1130 is the width at which every column fits; each lower threshold is that minus columns
   // already dropped. Below the last, Health also gives up 40px of its minimum, keeping ~50px slack at 1024.
@@ -752,10 +760,10 @@ function Drawer({ state, setState, onClose, resumes, personaPopulated, onSave, o
             already writes both. Overrides restore this footer's own metrics only:
             32px tall (not sm's 33) at 12px (not sm's 13). The horizontal padding
             is now sm's 15px rather than the hand-written 13. */}
-        <Button variant="secondary" size="sm" hover={draft.active ? 'v2-bd-warn' : 'v2-bdc'}
-          onClick={() => { onSave(company.id, { active: !draft.active }); set({ active: !draft.active }) }}
-          style={{ height: 32, fontSize: 12, color: draft.active ? 'var(--warn)' : 'var(--accent)' }}>
-          {draft.active ? 'Make inactive — jobs already found are kept' : 'Make active'}
+        <Button variant="secondary" size="sm" hover={company.active ? 'v2-bd-warn' : 'v2-bdc'}
+          onClick={() => onSave(company.id, { active: !company.active })}
+          style={{ height: 32, fontSize: 12, color: company.active ? 'var(--warn)' : 'var(--accent)' }}>
+          {company.active ? 'Make inactive — jobs already found are kept' : 'Make active'}
         </Button>
         <Button variant="secondary" size="sm" hover="v2-act"
           onClick={testingId ? undefined : () => onTest(company.id)}
