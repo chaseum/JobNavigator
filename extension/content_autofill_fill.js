@@ -406,6 +406,7 @@
     const r = await send({ type: 'resume_pdf', version_id: ctx.resume_version.id });
     if (!r || !r.base64) return null;
     const bytes = Uint8Array.from(atob(r.base64), c => c.charCodeAt(0));
+    remember([{ el: input, field: { kind: 'file' } }]);
     const dt = new DataTransfer();
     dt.items.add(new File([bytes], r.filename || 'resume.pdf', { type: 'application/pdf' }));
     input.files = dt.files;
@@ -470,7 +471,9 @@
     result.flagged.forEach(x => markReview(x.el, 'Needs your review: ' + (x.reason || 'not filled'), 'need'));
 
     const planned = new Set(plan.map(p => p.el));
-    const open = discoverFields().filter(f => !planned.has(f.el) && ['text', 'textarea', 'select', 'radioGroup'].includes(f.kind)
+    // a choice the user already made is theirs, like text they typed (option 0 is the placeholder)
+    const answered = f => (f.kind === 'radioGroup' && f.optionEls.some(o => o.checked)) || (f.kind === 'select' && f.el.selectedIndex > 0);
+    const open = discoverFields().filter(f => !planned.has(f.el) && !answered(f) && ['text', 'textarea', 'select', 'radioGroup'].includes(f.kind)
       && (f.signature || '').replace(/\s+/g, ' ').trim().length >= 8 && !(f.el.value && f.kind !== 'select' && f.kind !== 'radioGroup'));
     if (!open.length) return { job, resumeVersionId, used };
 
@@ -481,6 +484,7 @@
       if (!f) return;
       if (r.match) {
         let ok = false;
+        remember([{ el: f.el, field: f }]);
         if (f.kind === 'text' || f.kind === 'textarea') { setNativeValue(f.el, r.match.answer); ok = true; }
         else if (f.kind === 'select') { const k = pickOption(f, r.match.answer); if (k >= 0) { setNativeValue(f.el, f.optionEls[k].value); ok = true; } }
         else if (f.kind === 'radioGroup') { const k = pickOption(f, r.match.answer); if (k >= 0) ok = selectRadio(f.optionEls[k]); }
@@ -508,7 +512,9 @@
       });
       if (mappedFields.length) {
         const second = buildPlan(mappedFields, { ...config, field_patterns: extra, decline_self_id: false });
-        const r2 = applyPlan(second.filter(p => p.action === 'fill'));
+        const fills = second.filter(p => p.action === 'fill');
+        remember(fills);
+        const r2 = applyPlan(fills);
         r2.filled.forEach(x => {
           markReview(x.el, 'Matched by meaning, filled from your profile — review before submitting', 'review');
           used.push({ label: (x.field.signature || '').slice(0, 200), key: x.key, source: 'semantic',
@@ -550,25 +556,36 @@
   // into someone else's form). Native controls restore exactly; comboboxes best-effort.
   function snapshot(items) {
     return items.map(p => {
-      const el = p.el, f = p.field, rec = { el, kind: f.kind };
+      const el = p.el, f = p.field, rec = { el, kind: f.kind, title: el.title, outline: el.style.outline };
       try {
         if (f.kind === 'text' || f.kind === 'textarea' || f.kind === 'select') rec.value = el.value;
         else if (f.kind === 'checkbox') rec.checked = el.checked;
         else if (f.kind === 'checkboxGroup') { rec.optionEls = f.optionEls || []; rec.states = rec.optionEls.map(c => c.checked); }
-        else if (f.kind === 'radioGroup') rec.prevChecked = (f.optionEls || []).find(r => r.checked) || null;
+        else if (f.kind === 'radioGroup') { rec.optionEls = f.optionEls || []; rec.prevChecked = rec.optionEls.find(r => r.checked) || null; }
         else if (f.kind === 'customDropdown') { rec.input = el.tagName === 'INPUT' ? el : (el.querySelector && el.querySelector('input')); rec.value = rec.input ? rec.input.value : ''; }
       } catch (e) { /* ignore */ }
       return rec;
     });
   }
+  // Everything written since the last Undo, oldest first: a second Fill must not forget the originals.
+  function remember(items) { _undoSnapshot = (_undoSnapshot || []).concat(snapshot(items)); }
   function undo(snap) {
     const sx = window.scrollX, sy = window.scrollY;  // pin viewport (clicks scroll off-screen controls into view)
-    (snap || []).forEach(rec => {
+    (snap || []).slice().reverse().forEach(rec => {
       try {
+        rec.el.title = rec.title; rec.el.style.outline = rec.outline;
         if (rec.kind === 'text' || rec.kind === 'textarea' || rec.kind === 'select') setNativeValue(rec.el, rec.value || '');
         else if (rec.kind === 'checkbox') { if (rec.el.checked !== rec.checked) rec.el.click(); }
         else if (rec.kind === 'checkboxGroup') { (rec.optionEls || []).forEach((c, i) => { if (c.checked !== rec.states[i]) toggleCheckbox(c, rec.states[i]); }); }
-        else if (rec.kind === 'radioGroup') { if (rec.prevChecked) rec.prevChecked.click(); }
+        else if (rec.kind === 'radioGroup') {
+          if (rec.prevChecked) rec.prevChecked.click();
+          else {
+            const on = rec.optionEls.find(r => r.checked);
+            // No click can empty a radio group, and a React form may keep the old answer: say so.
+            if (on) { _setCheckedNative(on, false); markReview(rec.el, 'Undo cleared this choice. Check it before submitting', 'need'); }
+          }
+        }
+        else if (rec.kind === 'file') setNativeValue(rec.el, '');  // only ever filled when empty
         else if (rec.kind === 'customDropdown' && rec.input) setNativeValue(rec.input, rec.value || '');
       } catch (e) { /* ignore */ }
     });
@@ -588,7 +605,7 @@
     if (!config) return { filled: [], flagged: [], total: 0, error: 'no config' };
     const plan = fillablePlan(config);
     const fillable = plan.filter(p => p.action === 'fill' || p.action === 'combobox');
-    _undoSnapshot = snapshot(fillable);
+    remember(fillable);
     const result = { filled: [], flagged: [], total: fillable.length };
     let done = 0;
     // Filling focuses/clicks controls that may be off-screen, and the browser
@@ -685,7 +702,7 @@
     const r = await runFill((done, total) => _setState('filling', { done, total }));
     _setState('done', { filled: r.filled.length, total: r.total });
   }
-  function onUndoClick() { undo(_undoSnapshot); _setState('idle'); }
+  function onUndoClick() { undo(_undoSnapshot); _undoSnapshot = null; _setState('idle'); }
 
   async function autoFill() {
     const r = await runFill();
