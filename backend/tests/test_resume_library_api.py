@@ -152,6 +152,14 @@ def test_role_family_bases_are_listed_with_their_current_base(api_client, test_d
     assert all(f["label"] for f in out["families"])
 
 
+def test_listed_bases_name_their_role(api_client, test_db):
+    from backend.models.db import ResumeVersion
+    test_db.add_all([ResumeVersion(kind="base", status="accepted", resume_json={}, role_family=f) for f in ("data_ml", None)])
+    test_db.commit()
+    labels = {r["role_family"]: r["role_family_label"] for r in api_client.get("/api/resume-versions").json()}
+    assert labels == {"data_ml": "Data / Machine Learning", None: None}
+
+
 def test_a_job_is_audited_against_its_role_family_base(test_db):
     from datetime import timedelta
     from backend.copilot import resume_audits as RA

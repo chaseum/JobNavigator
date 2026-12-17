@@ -249,16 +249,17 @@ export default function CoverLetters() {
   }, [letters, query])
 
   // Active = still in play: a live application, or a draft whose job is still new/saved.
-  // Only rejected applications and letters for skipped/gone jobs sink into the archive.
+  // Only closed (rejected or withdrawn) applications and letters for skipped/gone jobs sink into the archive.
+  const CLOSED = ['rejected', 'withdrawn']
   const LIVE_JOB = ['new', 'saved', 'applied']
   // No stage AND no job status = a draft written five seconds ago (or one whose
   // job row the cleanup job removed) — it used to fall through to "Archived · from
   // rejected applications & skipped jobs", which was untrue (R4-T2B-09).
-  const isActive = (c) => (c.stage ? c.stage !== 'rejected' : (c.job_status ? LIVE_JOB.includes(c.job_status) : true))
+  const isActive = (c) => (c.stage ? !CLOSED.includes(c.stage) : (c.job_status ? LIVE_JOB.includes(c.job_status) : true))
   const active = useMemo(() => visible.filter(isActive), [visible])
   const archived = useMemo(() => visible.filter((c) => !isActive(c)), [visible])
 
-  const live = letters.filter((c) => c.stage && c.stage !== 'rejected').length
+  const live = letters.filter((c) => c.stage && !CLOSED.includes(c.stage)).length
   // The resting line ("N letters · M live applications") is unchanged by a refresh, so it's
   // warm-started; the search form is only reachable once the letters are in hand anyway.
   // `!loadErr` — see R4-T2B-03: a failed load must not cache or claim zeroes.
@@ -320,7 +321,7 @@ export default function CoverLetters() {
         </div>
         {(c.stage || arc) && (
           <Tag tone="none" title={c.stage ? 'Stage of the linked application' : 'No application yet'}
-            className={STAGE_CLASS[c.stage] || 'cc-generic'}>{c.stage || 'Draft'}</Tag>
+            className={STAGE_CLASS[c.stage] || 'cc-generic'}>{(c.stage || 'Draft').replace(/_/g, ' ')}</Tag>
         )}
         <Helper size="xs" mono style={{ flex: '0 0 40px', textAlign: 'right' }}>{agoShort(c.updated_at)}</Helper>
         <span style={{ flex: '0 0 auto', fontSize: 11, color: 'var(--edge)' }}>›</span>
@@ -409,7 +410,7 @@ export default function CoverLetters() {
               <ArchiveBand onClick={() => { if (!query.trim()) setArchOpen((v) => !v) }} title={query.trim() ? 'Archived letters are shown while you search' : undefined}
                 style={{ marginTop: 6 }}
                 action={query.trim() ? 'shown while searching' : showArch ? 'hide ⌄' : 'browse ›'}>
-                Archived · {archived.length} letter{archived.length === 1 ? '' : 's'} from rejected applications &amp; skipped jobs
+                Archived · {archived.length} letter{archived.length === 1 ? '' : 's'} from closed applications &amp; skipped jobs
               </ArchiveBand>
             )}
             {showArch && archived.map((c) => row(c, true))}

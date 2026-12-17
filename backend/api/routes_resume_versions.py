@@ -66,7 +66,9 @@ def list_versions(job_id: str | None = None, status: str | None = None, db: Sess
         q = q.filter(ResumeVersion.status == status)
     rows = q.order_by(ResumeVersion.created_at.desc()).limit(200).all()
     jobs = {j.id: j for j in db.query(Job).filter(Job.id.in_([r.job_id for r in rows if r.job_id])).all()} if rows else {}
-    return [{**_summary(r), "company": getattr(jobs.get(r.job_id), "company", None), "title": getattr(jobs.get(r.job_id), "title", None)}
+    from backend.copilot import role_families as RF
+    labels = {f["id"]: f["label"] for f in RF.families(db)}
+    return [{**_summary(r), "role_family_label": labels.get(r.role_family, r.role_family), "company": getattr(jobs.get(r.job_id), "company", None), "title": getattr(jobs.get(r.job_id), "title", None)}
             for r in rows]
 
 

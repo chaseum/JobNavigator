@@ -18,7 +18,7 @@ import { ResumeReview } from './JobDetail'
 
 const errMsg = (e, fb) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fb)
 const byTime = (r) => new Date(r.accepted_at || r.created_at).getTime()
-const versionName = (r, n) => (r.kind === 'base' ? `Base résumé${n ? ` v${n}` : ''}` : `${r.company || 'Unknown company'} — tailored`)
+const versionName = (r, n) => (r.kind === 'base' ? `${r.role_family_label ? `${r.role_family_label} base` : 'Base résumé'}${n ? ` v${n}` : ''}` : `${r.company || 'Unknown company'} — tailored`)
 const statusOf = (r) => (r.status === 'accepted' ? ['good', 'Accepted'] : r.status === 'rejected' ? ['neutral', 'Rejected'] : r.blocked ? ['bad', 'Blocked'] : ['accent', 'Draft'])
 const COLS = [['Resume', '38%'], ['Target Job Title', '28%'], ['Last Modified', '14%'], ['Created', '14%'], ['', '56px']]
 const CELL = { padding: '12px 16px', borderBottom: '1px solid var(--line-soft)', verticalAlign: 'middle' }
@@ -95,10 +95,12 @@ export default function Resumes() {
   }
 
   const all = rows || []
-  const primaryId = useMemo(() => all.filter((r) => r.kind === 'base' && r.status === 'accepted').sort((a, b) => byTime(b) - byTime(a))[0]?.id, [all])
+  // as the server picks it (resume_audits.base_version): the universal base, a role's base only when there is no other
+  const primaryId = useMemo(() => all.filter((r) => r.kind === 'base' && r.status === 'accepted').sort((a, b) => !!a.role_family - !!b.role_family || byTime(b) - byTime(a))[0]?.id, [all])
   const baseNo = useMemo(() => {
     const m = {}
-    all.filter((r) => r.kind === 'base').sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).forEach((r, i) => { m[r.id] = i + 1 })
+    const n = {}   // each role's bases count on their own
+    all.filter((r) => r.kind === 'base').sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).forEach((r) => { const k = r.role_family || ''; m[r.id] = n[k] = (n[k] || 0) + 1 })
     return m
   }, [all])
   const rejected = all.filter((r) => r.status === 'rejected').length
@@ -172,7 +174,7 @@ export default function Resumes() {
                               </span>
                               <RouterLink to={`/resumes/versions/${r.id}`} onClick={(e) => e.stopPropagation()} title={name}
                                 style={{ minWidth: 0, color: 'var(--text)', fontWeight: 'var(--weight-medium)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</RouterLink>
-                              {r.id === primaryId && <Tag tone="good" title="The newest accepted base: tailored résumés diff against it, and autofill uploads it when a job has no accepted tailored version">★ Primary</Tag>}
+                              {r.id === primaryId && <Tag tone="good" title="The base used for a job whose role has no base of its own">★ Primary</Tag>}
                               <Tag tone={tone} title={r.blocked ? 'Unsupported claims block the PDF until reviewed' : undefined}>{label}</Tag>
                             </div>
                           </td>
