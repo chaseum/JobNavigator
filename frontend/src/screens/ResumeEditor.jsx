@@ -42,14 +42,14 @@ function computeChanges(base, copy) {
     const bb = be.bullets || [], cb = ce.bullets || []
     cb.forEach((txt, j) => {
       if (j < bb.length) { const d = wordDiff(bb[j], txt); if (d) out.push({ key: `exp${i}b${j}`, where: `Experience · ${ce.company || 'role'} · bullet ${j + 1}`, kind: 'modified', path: `experience.${i}.bullets.${j}`, baseText: bb[j], ...d }) }
-      else out.push({ key: `exp${i}nb${j}`, where: `Experience · ${ce.company || 'role'} · new bullet`, kind: 'added', before: '', removed: '', added: txt, after: '', text: txt })
+      else out.push({ key: `exp${i}nb${j}`, where: `Experience · ${ce.company || 'role'} · new bullet`, kind: 'added', expIdx: i, before: '', removed: '', added: txt, after: '', text: txt })
     })
     ;(ce.suggested_bullets || []).forEach((sb, k) => out.push({ key: `exp${i}sb${k}`, where: `Experience · ${ce.company || 'role'} · suggested bullet`, kind: 'suggested', expIdx: i, sbIdx: k, before: '', removed: '', added: sb, after: '', text: sb }))
   })
   const bs = base.skills || {}, cs = copy.skills || {}
   Object.keys(cs).forEach((cat) => {
-    if (!(cat in bs)) out.push({ key: `sk:${cat}`, where: `Skills · ${cat}`, kind: 'added', path: `skills.${cat}`, before: '', removed: '', added: String(cs[cat] || ''), after: '', text: String(cs[cat] || '') })
-    else { const d = wordDiff(String(bs[cat] || ''), String(cs[cat] || '')); if (d) out.push({ key: `sk:${cat}`, where: `Skills · ${cat}`, kind: 'modified', path: `skills.${cat}`, baseText: String(bs[cat] || ''), ...d }) }
+    if (!(cat in bs)) out.push({ key: `sk:${cat}`, where: `Skills · ${cat}`, kind: 'added', cat, before: '', removed: '', added: String(cs[cat] || ''), after: '', text: String(cs[cat] || '') })
+    else { const d = wordDiff(String(bs[cat] || ''), String(cs[cat] || '')); if (d) out.push({ key: `sk:${cat}`, where: `Skills · ${cat}`, kind: 'modified', cat, baseText: String(bs[cat] || ''), ...d }) }
   })
   return out
 }
@@ -207,6 +207,7 @@ export default function ResumeEditor() {
 
   useEffect(() => {
     let alive = true
+    setDoc(null); setData(null)   // the last résumé's text must not be editable under this id
     api.get(`/resumes/${id}`).then(({ data: d }) => {
       if (!alive) return
       setDoc(d); setData(d.json_data || EMPTY); setTemplate(d.template || ''); setFormat(d.page_format || 'letter'); setSavedAt(d.updated_at)
@@ -383,11 +384,14 @@ export default function ResumeEditor() {
   }, [isCopy, doc, freeformJd, changes.length, reviewed, scores.tailored, scoring, coverExists, jobData, runScore, markApplied]) // eslint-disable-line
 
   // debounced persist
+  const unsaved = useRef({})   // résumé id → fields waiting to be sent; a layout pick must not drop typed text
   const persist = useCallback((patch) => {
     setSaving(true)
     clearTimeout(saveTimer.current)
+    unsaved.current[id] = { ...unsaved.current[id], ...patch }
     saveTimer.current = setTimeout(async () => {
-      try { await api.patch(`/resumes/${id}`, patch); setSavedAt(new Date().toISOString()) }
+      const batch = unsaved.current; unsaved.current = {}
+      try { await Promise.all(Object.entries(batch).map(([rid, fields]) => api.patch(`/resumes/${rid}`, fields))); setSavedAt(new Date().toISOString()) }
       catch (e) { console.error(e); setSavedAt(null); pushToast({ kind: 'error', msg: `Save failed — your last edit is not stored. ${e.response?.data?.detail || e.message || ''}`.trim() }) }
       setSaving(false)
     }, 500)
@@ -429,13 +433,16 @@ export default function ResumeEditor() {
     const d = JSON.parse(JSON.stringify(data || EMPTY))
     changes.forEach((c) => {
       const off = !!declined[c.key]
-      if (c.kind === 'modified' && off) {
+      if (c.cat != null) {   // a skill row: not a dotted path, category names can hold dots
+        if (!off || !d.skills) return
+        if (c.kind === 'added') delete d.skills[c.cat]; else d.skills[c.cat] = c.baseText
+      } else if (c.kind === 'modified' && off) {
         const keys = c.path.split('.'); let o = d
         for (let i = 0; i < keys.length - 1; i++) o = o?.[keys[i]]
         if (o) o[keys[keys.length - 1]] = c.baseText
       } else if (c.kind === 'added' && off) {
         // remove the added copy bullet (match by text within its experience)
-        d.experience?.forEach((e) => { if (e.bullets) e.bullets = e.bullets.filter((b) => b !== c.text) })
+        const e = d.experience?.[c.expIdx]; if (e?.bullets) e.bullets = e.bullets.filter((b) => b !== c.text)
       } else if (c.kind === 'suggested' && !off) {
         const e = d.experience?.[c.expIdx]; if (e) { e.bullets = e.bullets || []; e.bullets.push(c.text) }
       }
