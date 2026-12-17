@@ -122,7 +122,7 @@ export default function CoverLetterEditor() {
     }).catch((e) => { console.error(e); pushToast({ kind: 'error', msg: 'Could not load the voice presets — the voice picker is empty.' }) }),
   ])
 
-  useEffect(() => () => { clearTimeout(saveTimer.current); clearTimeout(pdfTimer.current) }, [])
+  useEffect(() => () => clearTimeout(pdfTimer.current), [])   // not saveTimer: leaving right after typing must still save
   useEffect(() => () => { if (prevBlob.current) URL.revokeObjectURL(prevBlob.current) }, [])
 
   // autosave (debounced) — header says "autosaves", so no save button.
