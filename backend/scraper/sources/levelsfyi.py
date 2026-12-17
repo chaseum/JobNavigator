@@ -412,7 +412,7 @@ async def run(search: Search) -> dict:
             title_lower = j["title"].lower()
             if include_kw and not any(kw.lower() in title_lower for kw in include_kw):
                 continue
-            if exclude_kw and any(re.search(r'\b' + re.escape(kw) + r'\b', title_lower) for kw in exclude_kw):
+            if exclude_kw and any(re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower) for kw in exclude_kw):
                 continue
             kept_jobs.append(j)
 

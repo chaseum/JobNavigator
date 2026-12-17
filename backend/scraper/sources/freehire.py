@@ -138,7 +138,7 @@ def _title_kept(title: str, include_kw: list, exclude_kw: list) -> tuple[bool, s
     if include_kw and not any(kw.lower() in tl for kw in include_kw):
         return False, f"No match for: {', '.join(include_kw)}"
     if exclude_kw:
-        matched = [kw for kw in exclude_kw if re.search(r'\b' + re.escape(kw) + r'\b', tl)]
+        matched = [kw for kw in exclude_kw if re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', tl)]
         if matched:
             return False, f"Excluded by: {', '.join(matched)}"
     return True, None

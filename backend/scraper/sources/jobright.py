@@ -363,7 +363,7 @@ async def run(search: Search) -> dict:
             title_lower = j["title"].lower()
             if include_kw and not any(kw.lower() in title_lower for kw in include_kw):
                 continue
-            if exclude_kw and any(re.search(r'\b' + re.escape(kw) + r'\b', title_lower) for kw in exclude_kw):
+            if exclude_kw and any(re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower) for kw in exclude_kw):
                 continue
             kept_jobs.append(j)
 
@@ -628,7 +628,7 @@ async def preview(search, db) -> dict:
                 kept = False
                 reason = f"No match for: {', '.join(include_kw)}"
             if kept and exclude_kw:
-                matched = [kw for kw in exclude_kw if re.search(r'\b' + re.escape(kw) + r'\b', title_lower)]
+                matched = [kw for kw in exclude_kw if re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower)]
                 if matched:
                     kept = False
                     reason = f"Excluded by: {', '.join(matched)}"

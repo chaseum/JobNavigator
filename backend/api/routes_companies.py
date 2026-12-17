@@ -571,7 +571,7 @@ async def test_scrape_company(company_id: str, db: Session = Depends(get_db)):
             reason = None
             global_excluded_by = []
 
-            matched_exclude = [kw for kw in exclude_kws if re.search(r'\b' + re.escape(kw) + r'\b', title_lower)]
+            matched_exclude = [kw for kw in exclude_kws if re.search(r'(?<!\w)' + re.escape(kw) + r'(?!\w)', title_lower)]
             if matched_exclude:
                 reason = f"Excluded by: {', '.join(matched_exclude)}"
             elif include_expr and include_expr.strip():
@@ -585,7 +585,7 @@ async def test_scrape_company(company_id: str, db: Session = Depends(get_db)):
                 after_company_count += 1
                 global_excluded_by = [
                     kw for kw in global_exclude_kws
-                    if re.search(r'\b' + re.escape(kw) + r'\b', title_orig, re.IGNORECASE)
+                    if re.search(r'(?<!\w)' + re.escape(kw) + r'(?!\w)', title_orig, re.IGNORECASE)
                 ]
                 if global_excluded_by:
                     reason = f"[Global] Excluded by: {', '.join(global_excluded_by)}"

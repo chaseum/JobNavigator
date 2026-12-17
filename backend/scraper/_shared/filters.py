@@ -204,7 +204,7 @@ def _apply_company_filters(jobs: list[dict], company, global_title_exclude: list
     rejected = []
     for j in jobs:
         title_lower = j["title"].lower()
-        if any(re.search(r'\b' + re.escape(kw) + r'\b', title_lower) for kw in exclude_kws):
+        if any(re.search(r'(?<!\w)' + re.escape(kw) + r'(?!\w)', title_lower) for kw in exclude_kws):
             rejected.append(j)
             continue
         if include_expr and include_expr.strip():

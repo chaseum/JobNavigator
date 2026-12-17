@@ -208,7 +208,7 @@ async def enrich(linkedin_ids: list[str], db=None):
                         # Title exclude filter (merge global — hoisted above loop)
                         exclude_kw = list(set((ext_search.title_exclude_keywords or []) + _global_te))
                         if exclude_kw:
-                            pattern = "|".join(r'\b' + re.escape(kw) + r'\b' for kw in exclude_kw)
+                            pattern = "|".join(r'(?<!\w)' + re.escape(kw) + r'(?!\w)' for kw in exclude_kw)
                             if re.search(pattern, title, re.IGNORECASE):
                                 logger.info(f"LinkedIn {lid}: title '{title}' matches exclude filter, skipping")
                                 skipped += 1

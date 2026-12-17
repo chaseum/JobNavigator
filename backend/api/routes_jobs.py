@@ -1029,7 +1029,7 @@ async def save_from_extension(body: dict, db: Session = Depends(get_db)):
             reject_message = ("title matches none of the required keywords ("
                               + ", ".join(include_kw) + ")")
         if not filter_reject_reason and exclude_kw:
-            matched = [kw for kw in exclude_kw if _re.search(r'\b' + _re.escape(kw) + r'\b', title, _re.IGNORECASE)]
+            matched = [kw for kw in exclude_kw if _re.search(r'(?<!\w)' + _re.escape(kw) + r'(?!\w)', title, _re.IGNORECASE)]
             if matched:
                 filter_reject_reason = f"title-exclude hit: {', '.join(matched)}"
                 reject_message = "title excluded by " + ", ".join(f"'{kw}'" for kw in matched)

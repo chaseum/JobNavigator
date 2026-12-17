@@ -267,11 +267,11 @@ def apply_title_filters(jobs_df, include_keywords: list, exclude_keywords: list)
     mask = pd.Series(True, index=jobs_df.index)
 
     if include_keywords:
-        pattern = "|".join(include_keywords)
+        pattern = "|".join(re.escape(kw) for kw in include_keywords)
         mask &= jobs_df["title"].str.contains(pattern, case=False, na=False)
 
     if exclude_keywords:
-        pattern = "|".join(r'\b' + re.escape(kw) + r'\b' for kw in exclude_keywords)
+        pattern = "|".join(r'(?<!\w)' + re.escape(kw) + r'(?!\w)' for kw in exclude_keywords)
         mask &= ~jobs_df["title"].str.contains(pattern, case=False, na=False, regex=True)
 
     return jobs_df[mask], jobs_df[~mask]

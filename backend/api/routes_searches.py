@@ -316,10 +316,10 @@ async def test_search(search_id: str, db: Session = Depends(get_db)):
 
     mask = pd.Series(True, index=jobs_df.index)
     if include_kw:
-        pattern = "|".join(include_kw)
+        pattern = "|".join(re.escape(kw) for kw in include_kw)
         mask &= jobs_df["title"].str.contains(pattern, case=False, na=False)
     if exclude_kw:
-        pattern = "|".join(r'\b' + re.escape(kw) + r'\b' for kw in exclude_kw)
+        pattern = "|".join(r'(?<!\w)' + re.escape(kw) + r'(?!\w)' for kw in exclude_kw)
         mask &= ~jobs_df["title"].str.contains(pattern, case=False, na=False, regex=True)
 
     company_filter = search.company_filter or []
@@ -353,7 +353,7 @@ async def test_search(search_id: str, db: Session = Depends(get_db)):
             title_text = str(jobs_df.at[idx, "title"])
             matched_global = [
                 kw for kw in global_exclude_kw
-                if re.search(r'\b' + re.escape(str(kw)) + r'\b', title_text, re.IGNORECASE)
+                if re.search(r'(?<!\w)' + re.escape(str(kw)) + r'(?!\w)', title_text, re.IGNORECASE)
             ]
             if matched_global:
                 global_hits[idx] = matched_global
@@ -408,7 +408,7 @@ async def test_search(search_id: str, db: Session = Depends(get_db)):
             if include_kw and not any(kw.lower() in title_lower for kw in include_kw):
                 reason = f"No match for: {', '.join(include_kw)}"
             elif exclude_kw:
-                matched = [kw for kw in exclude_kw if re.search(r'\b' + re.escape(kw) + r'\b', title_lower)]
+                matched = [kw for kw in exclude_kw if re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower)]
                 if matched:
                     reason = f"Excluded by: {', '.join(matched)}"
             if not reason and company_filter:
@@ -617,7 +617,7 @@ async def _test_levelsfyi_search(search, db):
             kept = False
             reason = f"No match for: {', '.join(include_kw)}"
         if kept and exclude_kw:
-            matched = [kw for kw in exclude_kw if re.search(r'\b' + re.escape(kw) + r'\b', title_lower)]
+            matched = [kw for kw in exclude_kw if re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower)]
             if matched:
                 kept = False
                 reason = f"Excluded by: {', '.join(matched)}"
@@ -653,7 +653,7 @@ async def _test_levelsfyi_search(search, db):
                 if not co_kept:
                     kept = False
                     if co_obj.title_exclude_keywords:
-                        matched_kw = [kw for kw in co_obj.title_exclude_keywords if re.search(r'\b' + re.escape(kw.lower()) + r'\b', title_lower)]
+                        matched_kw = [kw for kw in co_obj.title_exclude_keywords if re.search(r'(?<!\w)' + re.escape(kw.lower()) + r'(?!\w)', title_lower)]
                         if matched_kw:
                             reason = f"Company '{co_obj.name}' excludes: {', '.join(matched_kw)}"
                     if not reason and co_obj.title_include_expr:
