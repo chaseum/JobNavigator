@@ -746,7 +746,10 @@ export default function JobDetail() {
     } catch (e) { setLoadErr(true); pushToast({ kind: 'error', msg: errMsg(e, 'Could not load this job') }) }
   }, [id, pushToast])
   const loadJob = useCallback(() => api.get(`/jobs/${id}`).then(({ data }) => setJob(data)).catch(() => { /* the header falls back to the workspace fields */ }), [id])
-  useEffect(() => { load(); loadJob() }, [load, loadJob])
+  useEffect(() => { load() }, [load])
+  // again once a run ends: "Get job details" fills in the description
+  const running = pending.length > 0 || !!ws?.running?.length
+  useEffect(() => { if (!running) loadJob() }, [running, loadJob])
   useEffect(() => {
     api.get('/profile').then(({ data }) => setProfile(data)).catch(() => {})
     api.get('/copilot/privacy').then(({ data }) => setPrivacy(data)).catch(() => {})
@@ -792,7 +795,7 @@ export default function JobDetail() {
   if (!ws) {
     return (
       <div style={{ padding: 30 }}>
-        {loadErr ? <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={load}>Retry</Button>}><Helper>Couldn’t load this job.</Helper></Notice> : <Helper><Spinner /> Loading…</Helper>}
+        {loadErr ? <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={() => { load(); loadJob() }}>Retry</Button>}><Helper>Couldn’t load this job.</Helper></Notice> : <Helper><Spinner /> Loading…</Helper>}
         <ToastStack toasts={toasts} onClose={dismiss} />
       </div>
     )
@@ -823,7 +826,7 @@ export default function JobDetail() {
     const on = !saved
     const changes = job.status === 'applied' ? { saved: on } : { saved: on, status: on ? 'saved' : 'new' }
     setJob((j) => ({ ...j, ...changes }))
-    try { await api.patch(`/jobs/${id}`, changes, { params: { legacy_score: false } }) } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not update this job') }); loadJob() }
+    try { await api.patch(`/jobs/${id}`, changes, { params: { legacy_score: false } }); window.dispatchEvent(new CustomEvent('jn:counts-changed')) } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not update this job') }); loadJob() }
   }
   const meta = [
     ws.job.location,

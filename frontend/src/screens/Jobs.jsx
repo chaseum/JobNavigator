@@ -287,25 +287,37 @@ export default function Jobs() {
 
   // `keep` re-reads every row already shown, so a background refresh does not
   // fold "Show more" back to the first page (200 is the API's limit).
+  // An answer for a tab or filter that is no longer on screen is dropped.
+  const loadRef = useRef(null)
   const load = useCallback(async (append = false, keep = false) => {
     if (!params) return
+    const current = () => loadRef.current === load
     setLoading(true)
     try {
       const offset = append ? jobsRef.current.length : 0
       const limit = keep ? Math.min(200, Math.max(PAGE, jobsRef.current.length)) : PAGE
       const { data } = await api.get('/jobs', { params: { ...params, sort_by: sort, limit, offset, brief: 1 } })
+      if (!current()) return
       const rows = data.jobs || []
       setJobs((prev) => (append ? [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))] : rows))
       setTotal(data.total || 0)
       setErr(false)
     } catch (e) {
-      setErr(e?.response?.status !== 401)
-    } finally { setLoading(false) }
-  }, [params, sort])
+      if (!current() || e?.response?.status === 401) return
+      // rows already on screen stay there; only a first page that failed is an error screen
+      if (append) pushToast({ kind: 'error', msg: errMsg(e, 'Could not load more jobs') })
+      else if (!keep) setErr(true)
+    } finally { if (current()) setLoading(false) }
+  }, [params, sort, pushToast])
+  loadRef.current = load
+  // for callbacks that outlive a render (Undo, timers): re-read whatever is on screen now
+  const reload = () => loadRef.current(false, true)
   useEffect(() => { load(false) }, [load])
   useEffect(() => {
     if (!params) return
-    api.get('/jobs/facets', { params }).then(({ data }) => setFacets(data || {})).catch(() => { /* menus keep their last counts */ })
+    let alive = true
+    api.get('/jobs/facets', { params }).then(({ data }) => { if (alive) setFacets(data || {}) }).catch(() => { /* menus keep their last counts */ })
+    return () => { alive = false }
   }, [params])
 
   // Discovery and automatic analysis run in the background, so the feed grows on
@@ -319,34 +331,35 @@ export default function Jobs() {
   useEffect(() => {
     if (!Object.keys(pending).length) return undefined
     const t = setInterval(async () => {
-      const next = { ...pendingRef.current }
-      let settled = false
-      for (const [jid, run] of Object.entries(next)) {
+      const done = new Set()
+      for (const [jid, run] of Object.entries(pendingRef.current)) {
         const out = await fetchRunOutcome(run.run_id, run.type)
-        if (!out || out.status === 'running') continue
-        delete next[jid]; settled = true
+        if (!out || out.status === 'running' || pendingRef.current[jid] !== run) continue
+        done.add(run)
         if (runFailed(out)) pushToast({ kind: 'error', msg: `${run.type === 'copilot_match' ? 'Re-match' : 'Analysis'} failed — ${runFailureReason(out)}` })
       }
-      if (settled) { setPending(next); load(false, true) }
+      // runs started while these were being checked stay pending
+      if (done.size) { setPending((p) => Object.fromEntries(Object.entries(p).filter(([, run]) => !done.has(run)))); load(false, true) }
     }, 3000)
     return () => clearInterval(t)
   }, [pending, load, pushToast])
 
   const patchJob = async (job, changes) => {
     // legacy_score=false: saving here never starts the classic LLM CV scorer
-    try { await api.patch(`/jobs/${job.id}`, changes, { params: { legacy_score: false } }); return true } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not update this job') }); load(false); return false }
+    try { await api.patch(`/jobs/${job.id}`, changes, { params: { legacy_score: false } }); return true } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not update this job') }); reload(); return false }
   }
   const toggleSave = async (job) => {
     const on = !(job.status === 'saved' || job.saved)
     // an applied job keeps its status; only the saved flag moves
     const changes = job.status === 'applied' ? { saved: on } : { saved: on, status: on ? 'saved' : 'new' }
     setJobs((prev) => (tab === 'saved' && !on ? prev.filter((j) => j.id !== job.id) : prev.map((j) => (j.id === job.id ? { ...j, ...changes } : j))))
+    if (tab === 'saved' && !on) setTotal((n) => Math.max(0, n - 1))
     if (await patchJob(job, changes)) window.dispatchEvent(new CustomEvent('jn:counts-changed'))
   }
   const hide = async (job) => {
     setJobs((prev) => prev.filter((j) => j.id !== job.id)); setTotal((n) => Math.max(0, n - 1))
     if (await patchJob(job, { status: 'skip' })) {
-      pushToast({ kind: 'undo', msg: `Hid "${job.title || 'job'}"`, action: 'Undo', onAction: async () => { await patchJob(job, { status: job.status }); load(false) } })
+      pushToast({ kind: 'undo', msg: `Hid "${job.title || 'job'}"`, action: 'Undo', onAction: async () => { if (await patchJob(job, { status: job.status })) reload() } })
     }
   }
   const startRun = async (job, type) => {
@@ -367,7 +380,7 @@ export default function Jobs() {
     try {
       await refreshDiscovery()
       pushToast({ kind: 'progress', msg: 'Looking for new jobs — they appear here as they arrive' })
-      setTimeout(() => load(false), 8000)
+      setTimeout(reload, 8000)
     } catch (e) {
       const busy = e?.response?.status === 409
       pushToast({ kind: busy ? 'progress' : 'error',
