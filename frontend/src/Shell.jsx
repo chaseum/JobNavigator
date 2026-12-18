@@ -28,13 +28,17 @@ const MORE = [
 // a job's workspace belongs to Jobs
 const isActive = (path, to) => path === to || path.startsWith(to + '/') || (to === '/feed' && path.startsWith('/jobs/'))
 
-function useHealth() {
+// `path` re-asks on every screen change: the app stays open for days, and a health
+// line read once at load would go on saying "healthy" from then.
+function useHealth(path) {
   const [h, setH] = useState(null)
   useEffect(() => {
+    let alive = true
     Promise.allSettled([
       api.get('/health/entities'),
       api.get('/monitor/history', { params: { limit: 1, job_type: 'scrape_all' } }),
     ]).then(([w, r]) => {
+      if (!alive) return
       // a rejection with no response at all is "backend unreachable"; a 500 is the screen's to report
       const netErr = (x) => x.status === 'rejected' && !x.reason?.response
       if (netErr(w) && netErr(r)) return setH({ tone: 'bad', text: 'Backend unreachable' })
@@ -43,9 +47,12 @@ function useHealth() {
       const run = r.status === 'fulfilled' ? (r.value.data || [])[0] : null
       if (failing) return setH({ tone: 'warn', text: `${failing} source${failing === 1 ? ' needs' : 's need'} attention` })
       if (run?.status === 'failed') return setH({ tone: 'warn', text: `Last scrape failed · ${ago(run.finished_at || run.started_at)}` })
+      // half an answer is not a clean bill of health
+      if (w.status === 'rejected' || r.status === 'rejected') return setH(null)
       setH({ tone: 'good', text: run ? `Scraper healthy · ${ago(run.finished_at || run.started_at)}` : 'No scrape recorded yet' })
     })
-  }, [])
+    return () => { alive = false }
+  }, [path])
   return h
 }
 
@@ -61,14 +68,14 @@ function NavItem({ to, label, Icon, path, small }) {
 export default function Shell() {
   const { pathname } = useLocation()
   const look = useTheme()
-  const health = useHealth()
+  const health = useHealth(pathname)
   const [name, setName] = useState('')
   useEffect(() => {
     api.get('/profile').then(({ data }) => {
       const c = data?.identity?.contact || {}
       setName([c.preferred_name || c.first_name, c.last_name].filter(Boolean).join(' '))
     }).catch(() => { /* the name is decoration; Profile reports its own errors */ })
-  }, [])
+  }, [pathname])   // it is edited on another screen
 
   return (
     <div className="jn-v2" {...themeAttrs(look)} style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg)' }}>

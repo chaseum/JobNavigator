@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { Settings as SettingsIcon, FileUser, IdCard, Search } from 'lucide-react'
-import { Button, FooterRow, GlyphBadge, Helper, ModalPanel } from './ui'
+import { Button, FooterRow, GlyphBadge, Helper, ModalPanel, kb } from './ui'
 import { useTheme, themeAttrs } from './theme'
 import JobPreferencesForm from './screens/JobPreferences'
 import { refreshDiscovery, useJobPreferences } from './jobPrefs'
@@ -22,14 +22,14 @@ const STEPS = [
 // edits. "Start finding jobs" saves it, kicks off a discovery run and leaves
 // you on the feed — no search to create, no company to activate, no Run button.
 function PreferencesStep({ onDone }) {
-  const { prefs, taxonomy, patch, toggle, flush } = useJobPreferences()
+  const { prefs, taxonomy, error, patch, toggle, reload, flush } = useJobPreferences()
   const [busy, setBusy] = useState(false)
   const start = async () => {
     setBusy(true)
-    try {
-      await flush()
-      await refreshDiscovery().catch(() => { /* the feed still fills on the next scheduled pass */ })
-    } finally { onDone() }
+    // a refused save stays here with the reason; closing would lose the answers without a word
+    if (!await flush()) return setBusy(false)
+    await refreshDiscovery().catch(() => { /* the feed still fills on the next scheduled pass */ })
+    onDone()
   }
   return (
     <>
@@ -41,9 +41,14 @@ function PreferencesStep({ onDone }) {
         <JobPreferencesForm prefs={prefs} taxonomy={taxonomy} patch={patch} toggle={toggle} compact />
       </div>
       <FooterRow pad="12px 24px" soft bg="page" gap="normal">
-        <Button size="xs" onClick={start} disabled={busy || !prefs} style={{ marginLeft: 'auto' }}>
-          {busy ? 'Starting…' : 'Start finding jobs →'}
-        </Button>
+        {error && <span role="alert"><Helper style={{ color: 'var(--bad)' }}>{error}</Helper></span>}
+        {!prefs && error
+          ? <Button size="xs" onClick={reload} style={{ marginLeft: 'auto' }}>Try again</Button>
+          : (
+            <Button size="xs" onClick={start} disabled={busy || !prefs} style={{ marginLeft: 'auto' }}>
+              {busy ? 'Starting…' : 'Start finding jobs →'}
+            </Button>
+          )}
       </FooterRow>
     </>
   )
@@ -77,7 +82,7 @@ export default function WelcomeModal({ onClose }) {
           {/* ui: keep — the welcome title is serif 21/26px; the Heading scale is 18/19/22 */}
           <span className="v2-dialogtitle" style={{ fontFamily: 'var(--serif)', fontSize: 21, fontWeight: 400, letterSpacing: '-.02em', lineHeight: '26px' }}>Welcome to JobNavigator</span>
           {/* ui: keep — the modal's own ✕: muted 13 sitting on the title's 26px line box; IconButton is a 26px round box */}
-          <span onClick={onClose} className="v2-hover-accent-text" role="button" aria-label="Close"
+          <span onClick={onClose} {...kb(onClose)} className="v2-hover-accent-text" aria-label="Close"
             style={{ marginLeft: 'auto', fontSize: 13, lineHeight: '26px', color: 'var(--muted)', cursor: 'pointer' }}>✕</span>
         </div>
         <span style={{ fontSize: 12.5, lineHeight: '18px', color: 'var(--muted)' }}>Four steps. After that, finding jobs is automatic.</span>
@@ -85,7 +90,7 @@ export default function WelcomeModal({ onClose }) {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '14px 24px 18px' }}>
         {STEPS.map(([Icon, title, desc, to], i) => (
-          <div key={to} onClick={() => go(to)} className="v2-welcomestep"
+          <div key={to} onClick={() => go(to)} {...kb(() => go(to))} className="v2-welcomestep"
             style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '9px 2px', borderRadius: 'var(--radius-cell)', cursor: 'pointer' }}>
             <GlyphBadge size={22} tone="neutral" mono line={1} style={{ flex: '0 0 auto' }}>{i + 1}</GlyphBadge>
             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>

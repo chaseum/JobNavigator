@@ -1818,7 +1818,7 @@ export function ModalPanel({
       {/* when the caption bar carries the name, the body's <Heading id={labelledBy}>
           is gone with it, so the panel names itself from the same string */}
       <Panel ref={panel} role="dialog" aria-modal="true" aria-labelledby={labelledBy}
-        aria-label={chrome && typeof title === 'string' ? title : undefined}
+        aria-label={(chrome || !labelledBy) && typeof title === 'string' ? title : undefined}
         onSubmit={onSubmit} onClick={(e) => e.stopPropagation()} className={cx('v2-raised', className)}
         style={{
           // `padding` is 0 in every theme but the bevelled one, where it is the

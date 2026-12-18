@@ -57,6 +57,7 @@ export function useJobPreferences({ onSaved } = {}) {
   const confirmed = useRef(null)      // last document the server acknowledged
   const queued = useRef({})
   const timer = useRef(null)
+  const inflight = useRef(null)       // the PATCH on the wire, if any
   const savedCb = useRef(onSaved)
   savedCb.current = onSaved
 
@@ -74,22 +75,32 @@ export function useJobPreferences({ onSaved } = {}) {
   }, [])
   useEffect(() => { load() }, [load])
 
+  // Resolves true once everything picked so far is stored, false if a save failed.
   const flush = useCallback(async () => {
+    const before = inflight.current ? await inflight.current : true   // one at a time, in order
     const changes = queued.current
     queued.current = {}
-    if (!Object.keys(changes).length) return
+    if (!Object.keys(changes).length) return before
     setSaving(true)
+    const request = api.patch('/job-preferences', changes)
+    const mine = inflight.current = request.then(() => true, () => false)
     try {
-      const { data } = await api.patch('/job-preferences', changes)
+      const { data } = await request
       confirmed.current = data.preferences
-      setPrefs(data.preferences)
+      // keep what was picked while the request was out, or the next pick builds on a list without it
+      setPrefs({ ...data.preferences, ...queued.current })
       setError(null)
       window.dispatchEvent(new CustomEvent(PREFS_EVENT))
       if (savedCb.current) savedCb.current(data)
+      return before
     } catch (e) {
-      setPrefs(confirmed.current)
+      setPrefs(confirmed.current && { ...confirmed.current, ...queued.current })
       setError(e?.response?.data?.detail || 'Could not save your job preferences')
-    } finally { setSaving(false) }
+      return false
+    } finally {
+      if (inflight.current === mine) inflight.current = null
+      setSaving(false)
+    }
   }, [])
 
   // A pending change must survive the editor closing — otherwise the last click

@@ -186,14 +186,9 @@ function App() {
   const darkMode = resolved === 'dark'
   const setDarkMode = (v) => setMode(v ? 'dark' : 'light')
   const [showLogin, setShowLogin] = useState(false)
-  // Two ways in, one modal. LoginModal writes the session flag on a successful
-  // sign-in (the key-set install), but a keyless first run never sees that
-  // modal — so a *first visit* with no `jobnavigator_welcomed` mark shows the
-  // onboarding too, which is the install it was written for (R4-T0-02).
-  const [showWelcome, setShowWelcome] = useState(() => {
-    try { if (sessionStorage.getItem('jn:welcome') === '1') return true } catch { /* ignore */ }
-    return !alreadyWelcomed()
-  })
+  // A *first visit* with no `jobnavigator_welcomed` mark shows the onboarding,
+  // with or without an API key (R4-T0-02). Signing in again later does not.
+  const [showWelcome, setShowWelcome] = useState(() => !alreadyWelcomed())
   // At most one of the two overlays ever shows. The first-run tour wins: a
   // profile that is BOTH new and carrying a legacy key (the harness seeds an API
   // key into an otherwise empty context) is being onboarded, not upgraded — so
@@ -288,7 +283,6 @@ function App() {
       {showLogin && <LoginModal onSuccess={handleLoginSuccess} />}
       {showWelcome && !showLogin && (
         <WelcomeModal onClose={() => {
-          try { sessionStorage.removeItem('jn:welcome') } catch {}
           // durable, so the tour does not come back on the next visit
           try { localStorage.setItem(WELCOMED_KEY, '1') } catch {}
           setShowWelcome(false)

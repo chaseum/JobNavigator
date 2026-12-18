@@ -27,7 +27,6 @@ export default function LoginModal({ onSuccess }) {
         { withCredentials: true, headers: { 'Content-Type': 'application/json' } })
       if (data?.ok) {
         localStorage.setItem('jobnavigator_api_key', apiKey)
-        sessionStorage.setItem('jn:welcome', '1')
         setSuccess(true)
         setTimeout(() => onSuccess?.(), 700)
       } else {
@@ -66,7 +65,7 @@ export default function LoginModal({ onSuccess }) {
             <Label>API key</Label>
             <div className="v2-fieldwrap" style={{ height: 36, padding: '0 12px', border: `1px solid ${error ? 'var(--bad)' : 'var(--edge)'}`, borderRadius: 'var(--radius-row)', background: 'var(--surface)', display: 'flex', alignItems: 'center', gap: 8 }}>
               {/* ui: keep — bare input in a v2-fieldwrap with the show/hide toggle; Input can't render this composite */}
-              <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} type={showKey ? 'text' : 'password'}
+              <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} type={showKey ? 'text' : 'password'} aria-label="API key"
                 placeholder="jn_live_…" autoFocus autoComplete="current-password"
                 style={{ flex: 1, minWidth: 0, border: 'none', background: 'transparent', outline: 'none', fontFamily: 'var(--mono)', fontSize: 12, color: 'var(--text)' }} />
               {/* ui: keep — show/hide toggle deliberately out of tab order (tabIndex -1); Link is a tab stop with role="link" */}
@@ -74,7 +73,7 @@ export default function LoginModal({ onSuccess }) {
                 aria-label={showKey ? 'Hide API key' : 'Show API key'}
                 style={{ fontSize: 10.5, lineHeight: '14px', color: 'var(--accent)', cursor: 'pointer', whiteSpace: 'nowrap' }}>{showKey ? 'hide' : 'show'}</span>
             </div>
-            {error && <Helper style={{ color: 'var(--bad)' }}>{error}</Helper>}
+            {error && <span role="alert"><Helper style={{ color: 'var(--bad)' }}>{error}</Helper></span>}
           </div>
 
           <Button as="button" type="submit" busy={loading} ariaLabel="Sign in">
