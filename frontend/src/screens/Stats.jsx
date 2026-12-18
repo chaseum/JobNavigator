@@ -4,6 +4,7 @@ import { ResponsiveContainer, Sankey, Tooltip, LineChart, Line, XAxis, YAxis, Ca
 import api from '../api'
 import { useToasts, ToastStack } from '../Toast'
 import { useEscape, useSettled, useWarm, NBSP, DASH } from '../hooks'
+import { describeCron } from '../time'
 import { Card, GlyphBadge, Heading, HeaderRow, Helper, Label, Link, Menu, MenuItem, Meter, Mono, PageTitle, Pill as UiPill, Spinner, TableHead, TableRow } from '../ui'
 import '../theme.css'
 
@@ -70,23 +71,16 @@ const ago = (iso) => {
   const h = Math.floor(m / 60)
   return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`
 }
-// Turn a 5-field cron into English; anything else (including "Every 90 min") passes through.
+// Settings' own cron reader, so both screens name the same day (APScheduler: 0 = Monday).
+// Anything it cannot read, "Every 90 min" included, passes through.
 const decodeCron = (expr) => {
-  if (!expr || expr.includes('Every')) return expr || '—'
-  const p = expr.trim().split(/\s+/)
-  if (p.length !== 5) return expr
-  const [min, hour, day, month, dow] = p
-  const DOW = { 0: 'Sun', 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 7: 'Sun' }
-  let t
-  if (hour !== '*' && min !== '*') t = `at ${hour.padStart(2, '0')}:${min.padStart(2, '0')}`
-  else if (hour !== '*') t = `at ${hour.padStart(2, '0')}:00`
-  else if (min.startsWith('*/')) t = `every ${min.slice(2)} min`
-  else if (hour.startsWith('*/')) t = `every ${hour.slice(2)}h`
-  else return expr
-  if (dow !== '*') return `${DOW[dow] || dow} ${t}`
-  if (day !== '*') return `Day ${day} ${t}`
-  if (month !== '*') return `Month ${month} ${t}`
-  return `Daily ${t}`
+  const text = describeCron(expr)?.text || expr || '—'
+  return text[0].toUpperCase() + text.slice(1)
+}
+// Pages are cut by offset, so rows that arrived in between shift them: keep each id once.
+const append = (rows, more) => {
+  const seen = new Set(rows.map((r) => r.id))
+  return [...rows, ...more.filter((r) => !seen.has(r.id))]
 }
 
 // ui: keep — H serves only the run-history/activity-log tabs (kb() control + accent underline); Heading covers everything else.
@@ -191,31 +185,41 @@ export default function Stats() {
     // the poll only ever re-reads the first page, so rows fetched by Load more sit
     // past it and have to survive the refresh
     if (r) {
-      setRuns((prev) => (prev.length > r.length ? [...r, ...prev.slice(r.length)] : r))
+      setRuns((prev) => (runsPaged.current ? append(r, prev) : r))
       if (!runsPaged.current) setRunsMore(r.length >= RUN_PAGE)
     }
   }, [])
 
+  const actSeq = useRef(0)   // only the newest filter's answer may land
   const loadActivity = useCallback(() => {
+    const n = ++actSeq.current
     api.get('/activity-log', { params: { limit: ACT_PAGE, ...(actType && { type: actType }), ...(actQuery.trim() && { company: actQuery.trim() }) } })
-      .then(({ data }) => { const rows = data || []; setActivity(rows); setActMore(rows.length >= ACT_PAGE) })
+      .then(({ data }) => { if (n !== actSeq.current) return; const rows = data || []; setActivity(rows); setActMore(rows.length >= ACT_PAGE) })
       // A failed reload needs its own toast — otherwise old/empty rows have nothing to explain them.
       .catch((e) => { console.error(e); pushToast({ kind: 'error', msg: 'Could not load the activity log' }) })
   }, [actType, actQuery])
+
+  const costSeq = useRef(0)   // only the newest period's answer may land
+  const loadCosts = useCallback((onError = () => setCosts(null)) => {
+    const n = ++costSeq.current
+    return api.get('/stats/llm-costs', { params: { days: period } })
+      .then(({ data }) => { if (n === costSeq.current) setCosts(data) })
+      .catch((e) => { if (n === costSeq.current) onError(e) })
+  }, [period])
 
   // Core figures, the live half and LLM spend settle together as one `ready` flag
   // so the header line doesn't grow a late " · $x on LLM calls" tail after paint.
   const { ready } = useSettled([
     () => loadCore(),
     () => loadLive(),
-    () => api.get('/stats/llm-costs', { params: { days: period } }).then(({ data }) => setCosts(data)).catch(() => setCosts(null)),
+    () => loadCosts(),
   ])
   // a later period change is an explicit action, so it reloads on its own
   const firstCosts = useRef(true)
   useEffect(() => {
     if (firstCosts.current) { firstCosts.current = false; return }
-    api.get('/stats/llm-costs', { params: { days: period } }).then(({ data }) => setCosts(data)).catch(() => setCosts(null))
-  }, [period])
+    loadCosts()
+  }, [loadCosts])
   // debounce the company box — v1 fired a request per keystroke
   useEffect(() => { clearTimeout(qRef.current); qRef.current = setTimeout(loadActivity, 300); return () => clearTimeout(qRef.current) }, [loadActivity])
 
@@ -240,7 +244,7 @@ export default function Stats() {
     await Promise.all([loadCore(), loadLive()])
     loadActivity()
     // Behind the Refresh button — a failure that leaves old figures on screen has to say so.
-    api.get('/stats/llm-costs', { params: { days: period } }).then(({ data }) => setCosts(data)).catch((e) => { console.error(e); pushToast({ kind: 'error', msg: 'Could not refresh the LLM costs' }) })
+    loadCosts((e) => { console.error(e); pushToast({ kind: 'error', msg: 'Could not refresh the LLM costs' }) })
     setRefreshing(false)
   }
 
@@ -270,7 +274,7 @@ export default function Stats() {
       const { data } = await api.get('/monitor/history', { params: { limit: RUN_PAGE, offset: runs.length } })
       const rows = data || []
       runsPaged.current = true
-      setRuns((prev) => [...prev, ...rows])
+      setRuns((prev) => append(prev, rows))
       setRunsMore(rows.length >= RUN_PAGE)
     } catch (e) {
       console.error('more runs', e)
@@ -280,10 +284,12 @@ export default function Stats() {
   const moreActivity = async () => {
     if (moreBusy) return
     setMoreBusy(true)
+    const n = actSeq.current
     try {
       const { data } = await api.get('/activity-log', { params: { limit: ACT_PAGE, offset: activity.length, ...(actType && { type: actType }), ...(actQuery.trim() && { company: actQuery.trim() }) } })
+      if (n !== actSeq.current) return
       const rows = data || []
-      setActivity((prev) => [...prev, ...rows])
+      setActivity((prev) => append(prev, rows))
       setActMore(rows.length >= ACT_PAGE)
     } catch (e) {
       console.error('more activity', e)
@@ -447,7 +453,7 @@ export default function Stats() {
             ['Total jobs', int(stats?.total_jobs), '', 'All jobs ever found, excluding ones removed by cleanup'],
             ['New this week', int(timeline ? weekly.now : null), timeline && weekly.prev ? `${weekly.now - weekly.prev >= 0 ? '+' : ''}${weekly.now - weekly.prev} vs previous period` : '', 'Discovered in the last 7 days'],
             ['Saved', int(stats?.saved_jobs), '', 'In your feed shortlist'],
-            ['Applications', int(stats?.total_applications), `${inPlay} open`, 'Open = not rejected, ghosted or withdrawn'],
+            ['Applications', int(stats?.total_applications), stats ? `${inPlay} open` : '', 'Open = not rejected, ghosted or withdrawn'],
             ['Best open score', bestScore, bestScore === '—' ? '' : (best?.company || ''), 'Highest-scoring posting you haven’t applied to'],
           ].map(([label, value, sub, hint], i, arr) => (
             <div key={label} title={hint} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 11, padding: '14px 20px 10px', borderRight: `1px solid ${i === arr.length - 1 ? 'transparent' : 'var(--line-soft)'}` }}>
@@ -530,7 +536,7 @@ export default function Stats() {
               )}
             </div>
             <div style={{ flex: 1, display: 'flex', alignItems: 'flex-end', gap: 14, minHeight: 118, padding: '0 6px' }}>
-              {buckets.length === 0 && <Helper style={{ alignSelf: 'center', margin: '0 auto' }}>No scored jobs yet.</Helper>}
+              {buckets.length === 0 && <Helper style={{ alignSelf: 'center', margin: '0 auto' }}>{scores ? 'No scored jobs yet.' : 'Unavailable — the request failed'}</Helper>}
               {buckets.map((b) => (
                 <div key={b.range} title={`${b.count} jobs scored ${b.range}`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 }}>
                   <Mono line={14} tone="base">{b.count}</Mono>
@@ -602,7 +608,7 @@ export default function Stats() {
                   <Mono line={16} style={{ flex: '0 0 44px', textAlign: 'right', color: c.cache_involving ? 'var(--mono-ink-accent)' : 'var(--mono-ink-muted)' }}>{c.cache_involving ? `${Math.round(c.cache_hit_ratio * 100)}%` : '—'}</Mono>
                 </div>
               ))}
-              {!(costs?.by_purpose || []).length && <Helper style={{ display: 'block', padding: '14px 0' }}>No LLM calls in this period.</Helper>}
+              {!(costs?.by_purpose || []).length && <Helper style={{ display: 'block', padding: '14px 0' }}>{costs ? 'No LLM calls in this period.' : 'Unavailable — the request failed'}</Helper>}
               </div>
             </div>
           </Card>

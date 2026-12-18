@@ -45,7 +45,7 @@ const kb = (fn, role = 'button') => ({
 const asList = (v) => (Array.isArray(v) ? v.join('\n') : (v == null ? '' : String(v)))
 const asJson = (v) => {
   if (typeof v === 'string') return v
-  try { return JSON.stringify(v, null, 2) } catch { return '' }
+  try { return JSON.stringify(v, null, 2) ?? '' } catch { return '' }
 }
 
 // Free-text box; secrets mask until revealed as the literal MASK string GET /settings returns for a set secret.
@@ -927,25 +927,22 @@ function ApiKeyRow({ value, save, flash }) {
 
 function LinkedInRow({ li, setLi, flash }) {
   const [pin, setPin] = useState('')
-  const poll = useRef(null)
-  useEffect(() => () => clearInterval(poll.current), [])
 
   const start = async () => {
     try {
-      await api.post('/linkedin/session/refresh')
-      clearInterval(poll.current)
-      poll.current = setInterval(async () => {
-        try {
-          const { data } = await api.get('/linkedin/session')
-          setLi(data)
-          if (!['running', 'awaiting_pin'].includes(data.phase)) clearInterval(poll.current)
-        } catch { /* keep polling */ }
-      }, 2500)
+      const { data } = await api.post('/linkedin/session/refresh')
+      setLi((p) => ({ ...p, phase: data?.status || 'running' }))
     } catch (e) { flash(e?.response?.data?.detail || 'Could not start the refresh', true) }
   }
 
   const phase = li?.phase || 'idle'
   const busy = phase === 'running' || phase === 'awaiting_pin'
+  // Follows the phase, not the button: a login already running when this screen opens is polled too.
+  useEffect(() => {
+    if (!busy) return undefined
+    const t = setInterval(() => { api.get('/linkedin/session').then(({ data }) => setLi(data)).catch(() => { /* keep polling */ }) }, 2500)
+    return () => clearInterval(t)
+  }, [busy, setLi])
   const tone = li?.status === 'ok' ? 'var(--good)' : li?.status === 'stale' ? 'var(--warn)' : 'var(--muted)'
 
   return (
@@ -980,19 +977,20 @@ function EditModal({ spec, S, defaults, onSave, onClose }) {
   const [err, setErr] = useState('')
   const timer = useRef(null)
   const pending = useRef(null)   // the value the 600ms timer still owes
+  const warned = useRef(false)   // told once that closing discards invalid JSON
 
-  const write = (value) => {
-    if (spec.list) { onSave(spec.key, value.split('\n').map((x) => x.trim()).filter(Boolean)); setErr(''); return }
-    if (spec.json) {
-      try { onSave(spec.key, JSON.parse(value)); setErr('') }
-      catch { setErr('Not valid JSON — nothing saved yet') }
-      return
-    }
-    onSave(spec.key, value); setErr('')
+  const write = async (value) => {
+    let v = value
+    if (spec.list) v = value.split('\n').map((x) => x.trim()).filter(Boolean)
+    if (spec.json) { try { v = JSON.parse(value) } catch { setErr('Not valid JSON — nothing saved yet'); return } }
+    setErr('')
+    // the page's own message sits behind this dialog, so a refused save has to show here
+    if (await onSave(spec.key, v) === false && pending.current === null) setErr('Could not save — the last saved version is still in use')
   }
 
   const commit = (value) => {
     pending.current = value
+    warned.current = false
     clearTimeout(timer.current)
     timer.current = setTimeout(() => { pending.current = null; write(value) }, 600)
   }
@@ -1003,7 +1001,14 @@ function EditModal({ spec, S, defaults, onSave, onClose }) {
     clearTimeout(timer.current)
     if (pending.current !== null) { const v = pending.current; pending.current = null; write(v) }
   }
-  const close = () => { flush(); onClose() }
+  const close = () => {
+    flush()
+    // Invalid JSON is never saved, so closing on it would drop the edit without a word: say so once, then let it go.
+    if (spec.json && text !== initial && !warned.current) {
+      try { JSON.parse(text) } catch { warned.current = true; setErr('Not valid JSON, so this is not saved. Fix it, or close again to discard it.'); return }
+    }
+    onClose()
+  }
 
   const reset = () => {
     // /settings/defaults returns raw seed strings, so a list key arrives as '["a","b"]'.
@@ -1065,7 +1070,8 @@ function ModelsModal({ S, save, onClose }) {
   list = Array.isArray(list) ? list : []
 
   useEffect(() => {
-    if (!SEARCHABLE.includes(provider)) { setLive([]); setErr(''); return }
+    setLive([])   // another provider's models must not be offered, or added, under this one
+    if (!SEARCHABLE.includes(provider)) { setErr(''); return }
     let dead = false
     setLoading(true); setErr('')
     api.get('/llm/models', { params: { provider } })
