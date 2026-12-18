@@ -47,6 +47,7 @@ const NAV = [['library', 'Résumé Library'], ['conflicts', 'Conflicts'], ['pers
   ...FACT_SECTIONS, ['workauth', 'Work authorization'], ['preferences', 'Job preferences']]
 const EVIDENCE_KINDS = ['experience', 'internship', 'project', 'research', 'education']
 const humanize = (s) => s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+const onPress = (fn) => (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn() } }
 const errMsg = (e, fallback) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fallback)
 
 export function headline(kind, d = {}) {
@@ -190,41 +191,44 @@ const STATUS_TEXT = { imported: 'imported', failed: 'failed', waiting_for_ai: 'w
 
 function KnowledgeSearch() {
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState([])
+  const [results, setResults] = useState(null)   // null until a search has answered
+  const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const submit = async (e) => {
     e.preventDefault()
     if (!query.trim()) return
-    setBusy(true)
+    setBusy(true); setFailed(false)
     try { const { data } = await api.get('/profile/knowledge/search', { params: { q: query.trim() } }); setResults(data.results || []) }
-    catch { setResults([]) }
+    catch { setResults(null); setFailed(true) }
     finally { setBusy(false) }
   }
   return (
     <Card style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <Helper size="xs">Search everything I’ve done…</Helper>
       <form onSubmit={submit} style={{ display: 'flex', gap: 8 }}>
-        <Input value={query} onChange={setQuery} placeholder="AWS messaging" ariaLabel="Search Knowledge Bank" style={{ flex: 1 }} />
-        <Button type="submit" size="sm" busy={busy}>Search</Button>
+        <Input value={query} onChange={(v) => { setQuery(v); setResults(null) }} placeholder="AWS messaging" ariaLabel="Search Knowledge Bank" style={{ flex: 1 }} />
+        <Button as="button" type="submit" size="sm" busy={busy}>Search</Button>
       </form>
-      {results.map((r) => <div key={(r.chunk_id || 'fact') + '-' + (r.fact_id || r.chunk_id)} style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 7 }}>
+      {(results || []).map((r) => <div key={(r.chunk_id || 'fact') + '-' + (r.fact_id || r.chunk_id)} style={{ borderTop: '1px solid var(--line-soft)', paddingTop: 7 }}>
         <Helper size="xs">{r.filename || ((r.kind || 'evidence') + (r.fact_id ? ' #' + r.fact_id : ''))}</Helper>
         <div style={{ fontSize: 13 }}>{r.text}</div>
       </div>)}
-      {!busy && query.trim() && results.length === 0 && <Helper size="xs">No indexed evidence matched.</Helper>}
+      {failed && <Helper size="xs">Search failed. Try again.</Helper>}
+      {!busy && results?.length === 0 && <Helper size="xs">No indexed evidence matched.</Helper>}
     </Card>
   )
 }
 
 function ResumeLibrary({ onChanged, pushToast }) {
   const [lib, setLib] = useState(null)
+  const [failed, setFailed] = useState(false)
   const [bases, setBases] = useState([])
   const [busy, setBusy] = useState(false)
   const [expanded, setExpanded] = useState(new Set())
   const dropRef = useRef(null)
   const fileRef = useRef(null)
 
-  const load = useCallback(() => api.get('/profile/resumes').then(({ data }) => setLib(data)).catch(() => {}), [])
+  const load = useCallback(() => api.get('/profile/resumes').then(({ data }) => { setLib(data); setFailed(false) }).catch(() => setFailed(true)), [])
   useEffect(() => { load(); api.get('/resumes', { params: { is_base: true } }).then(({ data }) => setBases(Array.isArray(data) ? data : [])).catch(() => {}) }, [load])
   // an import is N provider calls in the background; poll only while one is running
   useEffect(() => {
@@ -261,7 +265,7 @@ function ResumeLibrary({ onChanged, pushToast }) {
 
   const remove = async (s) => {
     if (!window.confirm(`Forget "${s.filename}"? The facts it supported stay — other résumés may support them too.`)) return
-    await api.delete(`/profile/resumes/${s.id}`); await load(); onChanged()
+    try { await api.delete(`/profile/resumes/${s.id}`); await load(); onChanged() } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not forget this document') }) }
   }
 
   const reprocess = async (sourceId = null) => {
@@ -283,7 +287,7 @@ function ResumeLibrary({ onChanged, pushToast }) {
   return (
     <>
       <div ref={dropRef} role="button" tabIndex={0}
-        onClick={() => fileRef.current?.click()} onKeyDown={(e) => e.key === 'Enter' && fileRef.current?.click()}
+        onClick={() => fileRef.current?.click()} onKeyDown={onPress(() => fileRef.current?.click())}
         onDragOver={(e) => { e.preventDefault(); dropRef.current.style.borderColor = 'var(--accent)' }}
         onDragLeave={() => { dropRef.current.style.borderColor = 'var(--line)' }}
         onDrop={(e) => { e.preventDefault(); dropRef.current.style.borderColor = 'var(--line)'; upload(e.dataTransfer.files) }}
@@ -293,7 +297,7 @@ function ResumeLibrary({ onChanged, pushToast }) {
         <Helper>Select or drag PDFs, Markdown, TXT, or DOCX files. Each source is read into one Knowledge Bank, and you
           review the extracted evidence before it can be used.</Helper>
         <input ref={fileRef} type="file" accept=".pdf,.md,.txt,.docx" multiple hidden
-          onChange={(e) => { const f = e.target.files; e.target.value = ''; if (f?.length) upload(f) }} />
+          onChange={(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) upload(f)   /* copied first: the reset empties the live list */ }} />
       </div>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -306,7 +310,8 @@ function ResumeLibrary({ onChanged, pushToast }) {
       </div>
 
       {lib?.importing && <Notice tone="quiet" glyph="◴">Processing documents — {lib.progress?.imported || 0} imported, {lib.progress?.parsing || 0} reading, {lib.progress?.pending || 0} queued. This page updates as each one finishes.</Notice>}
-      {sources.length === 0 && !lib?.importing && <Helper>No Knowledge Bank documents uploaded yet.</Helper>}
+      {!lib && failed && <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={load}>Retry</Button>}><Helper>Couldn’t load your documents.</Helper></Notice>}
+      {lib && sources.length === 0 && !lib.importing && <Helper>No Knowledge Bank documents uploaded yet.</Helper>}
 
       {sources.map((s) => (
         <Card key={s.id} style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -354,7 +359,8 @@ function AchievementGroups({ facts, schema, ops, selected, onSelect }) {
 function Conflicts({ onChanged, pushToast }) {
   const [rows, setRows] = useState(null)
   const [custom, setCustom] = useState({})
-  const load = useCallback(() => api.get('/profile/conflicts').then(({ data }) => setRows(data)).catch(() => {}), [])
+  const [failed, setFailed] = useState(false)
+  const load = useCallback(() => api.get('/profile/conflicts').then(({ data }) => { setRows(data); setFailed(false) }).catch(() => setFailed(true)), [])
   useEffect(() => { load() }, [load])
 
   const resolve = async (c, body) => {
@@ -364,7 +370,7 @@ function Conflicts({ onChanged, pushToast }) {
     } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not resolve') }) }
   }
 
-  if (!rows) return null
+  if (!rows) return failed ? <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={load}>Retry</Button>}><Helper>Couldn’t load the conflicts.</Helper></Notice> : null
   if (!rows.length) return <Helper>Nothing to resolve. When two résumés state the same field differently, it waits here — no model ever picks for you.</Helper>
   return (
     <>
@@ -389,8 +395,9 @@ function Conflicts({ onChanged, pushToast }) {
 export default function Profile() {
   useTitle('Career Evidence')
   const [prof, setProf] = useState(null)
-  const [section, setSection] = useState(() => { try { return localStorage.getItem('jn_profile_section') || 'library' } catch { return 'library' } })
+  const [section, setSection] = useState(() => { try { const id = localStorage.getItem('jn_profile_section'); return NAV.some(([k]) => k === id) ? id : 'library' } catch { return 'library' } })
   const [adding, setAdding] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [picked, setPicked] = useState(() => new Set())
   const { toasts, push: pushToast, dismiss } = useToasts()
 
@@ -406,10 +413,12 @@ export default function Profile() {
     update: async (id, body) => {
       try { await api.patch(`/profile/facts/${id}`, body); await load(); return true } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not save') }); return false }
     },
-    verify: async (ids) => { await api.post('/profile/facts/verify', { ids }); await load() },
+    verify: async (ids) => {
+      try { await api.post('/profile/facts/verify', { ids }); await load(); return true } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not confirm') }); return false }
+    },
     remove: async (fact) => {
       if (!window.confirm(`Delete "${headline(fact.kind, fact.data)}"${fact.kind !== 'achievement' ? ' and anything under it' : ''}?`)) return
-      await api.delete(`/profile/facts/${fact.id}`); await load()
+      try { await api.delete(`/profile/facts/${fact.id}`); await load() } catch (e) { pushToast({ kind: 'error', msg: errMsg(e, 'Could not delete') }) }
     },
   }), [load, pushToast])
 
@@ -431,6 +440,7 @@ export default function Profile() {
   const navCount = (id) => (id === 'library' ? prof?.resume_count : id === 'conflicts' ? prof?.open_conflicts : counts[id])
   const toggle = (id) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
   const pendingHere = rows.flatMap((f) => [f, ...childrenOf(f.id)]).filter((f) => !f.verified).map((f) => f.id)
+  const chosen = pendingHere.filter((id) => picked.has(id))   // a fact confirmed or deleted on its card is no longer chosen
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -450,7 +460,7 @@ export default function Profile() {
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <nav style={{ width: 210, borderRight: '1px solid var(--line)', padding: '12px 8px', display: 'flex', flexDirection: 'column', gap: 2, overflow: 'auto' }}>
           {NAV.map(([id, label]) => (
-            <div key={id} role="button" tabIndex={0} onClick={() => setSection(id)} onKeyDown={(e) => e.key === 'Enter' && setSection(id)}
+            <div key={id} role="button" tabIndex={0} onClick={() => setSection(id)} onKeyDown={onPress(() => setSection(id))}
               className="v2-profnav" style={{ display: 'flex', padding: '6px 10px', borderRadius: 'var(--radius-row)', cursor: 'pointer', fontSize: 13,
                 background: section === id ? 'var(--accent-soft)' : undefined, color: section === id ? 'var(--accent)' : 'var(--text)' }}>
               <span style={{ flex: 1 }}>{label}</span>
@@ -479,9 +489,9 @@ export default function Profile() {
                 <Card style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <Helper size="xs">{pendingHere.length} imported fact{pendingHere.length === 1 ? '' : 's'} here await your confirmation.</Helper>
                   <Button variant="secondary" size="sm" onClick={() => setPicked(new Set(pendingHere))}>Select all</Button>
-                  {picked.size > 0 && <Button variant="secondary" size="sm" onClick={() => setPicked(new Set())}>Clear</Button>}
-                  <Button size="sm" disabled={picked.size === 0}
-                    onClick={async () => { await ops.verify([...picked]); setPicked(new Set()) }}>Confirm {picked.size || ''}</Button>
+                  {chosen.length > 0 && <Button variant="secondary" size="sm" onClick={() => setPicked(new Set())}>Clear</Button>}
+                  <Button size="sm" disabled={chosen.length === 0}
+                    onClick={async () => { if (await ops.verify(chosen)) setPicked(new Set()) }}>Confirm {chosen.length || ''}</Button>
                 </Card>
               )}
               {section === 'achievement'
@@ -498,8 +508,8 @@ export default function Profile() {
               {adding ? (
                 <Card style={{ padding: 14 }}>
                   <FactForm kind={section} fields={prof.schema[section]} initial={section === 'internship' ? { employment_type: 'internship' } : {}}
-                    facts={facts} onCancel={() => setAdding(false)}
-                    onSave={async (data) => { if (await ops.create(section, data)) setAdding(false) }} />
+                    facts={facts} busy={saving} onCancel={() => setAdding(false)}
+                    onSave={async (data) => { setSaving(true); if (await ops.create(section, data)) setAdding(false); setSaving(false) }} />
                 </Card>
               ) : <DashedAdd big onClick={() => setAdding(true)}>+ Add {(FACT_SECTIONS.find(([k]) => k === section) || [])[1]}</DashedAdd>}
             </>
