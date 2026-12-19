@@ -345,6 +345,10 @@ def update_answer(entry_id: str, body: dict, db: Session = Depends(get_db)):
     row = next((e for e in rows if e["id"] == entry_id), None)
     if row is None:
         raise HTTPException(404, "answer not found")
+    if any(isinstance(body.get(k), str) and not body[k].strip() for k in ("question", "answer")):
+        raise HTTPException(400, "question and answer are required")
+    if isinstance(body.get("answer"), str) and body["answer"] != row["answer"]:
+        row["answer_type"] = AB.answer_type_for(body["answer"])
     for key in ("question", "answer", "answer_type"):
         if isinstance(body.get(key), str):
             row[key] = body[key]

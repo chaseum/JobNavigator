@@ -58,6 +58,30 @@ def test_legacy_rows_still_read():
     assert all(r["user_verified"] and r["id"] for r in rows)
 
 
+def test_a_legacy_map_keeps_every_answer_when_the_bank_is_saved():
+    legacy = {"Why us?": "Mission.", "Why fintech?": "Payments."}
+    for bank in ([legacy], legacy):   # a map inside the list, or the whole bank as one map
+        saved, _ = AB.save(bank, "Favorite editor?", "Vim")
+        assert {e["question"]: e["answer"] for e in saved} == {**legacy, "Favorite editor?": "Vim"}
+
+
+def test_a_question_saved_without_an_answer_is_not_a_match():
+    bank = [{"question": "What is your desired salary?", "answer": " "}, {"question": "Salary expectations?", "answer": "$120,000"}]
+    assert AB.find_answer(bank[:1], "What is your desired salary?") == (None, None)
+    assert AB.find_answer(bank, "What is your desired salary?")[0]["answer"] == "$120,000"
+
+
+def test_editing_an_answer_updates_its_type_and_refuses_a_blank(api_client, test_db):
+    bank, entry = AB.save([], "Can you travel?", "Yes")
+    _persona(test_db, bank)
+    url = f"/api/persona/answer-bank/{entry['id']}"
+    for blank in ({"answer": " "}, {"question": ""}):
+        assert api_client.put(url, json=blank).status_code == 400
+    assert api_client.put(url, json={"user_verified": False}).json()["entries"][0]["answer_type"] == "yes_no"
+    row = api_client.put(url, json={"question": "Can you travel?", "answer": "Up to a week a month"}).json()["entries"][0]
+    assert (row["answer"], row["answer_type"]) == ("Up to a week a month", "text")
+
+
 # ── protected questions never reach the model ────────────────────────────────
 
 def _persona(db, bank=None):

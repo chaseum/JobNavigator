@@ -112,7 +112,12 @@ def stored(entry: dict) -> dict:
 
 
 def entries(bank) -> list[dict]:
-    return [e for e in (upgrade(x) for x in (bank or [])) if e]
+    rows = []
+    for x in [bank] if isinstance(bank, dict) else bank or []:
+        # a legacy map can hold several answers: one row each, or the next save drops the rest
+        legacy = isinstance(x, dict) and "question" not in x and "answer" not in x
+        rows += [{k: v} for k, v in x.items()] if legacy else [x]
+    return [e for e in map(upgrade, rows) if e]
 
 
 def find_answer(bank, question: str):
@@ -121,7 +126,7 @@ def find_answer(bank, question: str):
     exact wording or alias first; then another wording of the same intent; then,
     for unprotected questions only, a close word overlap.
     """
-    rows = entries(bank)
+    rows = [e for e in entries(bank) if e["answer"].strip()]
     norm, intent = normalize(question), classify(question)
     for e in rows:
         if norm and (norm == e["normalized"] or norm in {normalize(a) for a in e["aliases"]}):
@@ -130,7 +135,7 @@ def find_answer(bank, question: str):
             return e, "exact"
     if intent and _BY_NAME.get(intent, (False, False))[1]:
         for e in rows:
-            if e["intent"] == intent and e["answer"].strip() and (e["user_verified"] or not is_protected(intent)):
+            if e["intent"] == intent and (e["user_verified"] or not is_protected(intent)):
                 return e, "intent"
     if is_protected(intent):
         return None, None
