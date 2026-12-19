@@ -10,19 +10,21 @@ vi.mock('../api', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
 const tick = (ms = 50) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const click = async (el) => { fireEvent.click(el); await tick() }
-const tab = (name) => screen.getByRole('tab', { name })
+const tab = (name) => screen.getByRole('tab', { name: new RegExp(`^${name}`) })
 const job = (id, extra) => ({ id, title: `job-${id}`, company: 'Acme', status: 'new', ...extra })
 // one job per tab, named after it
 const perTab = ({ status, origin }) => ({ jobs: [job(origin || status)], total: 1 })
 
-let jobs, runs
+let jobs, runs, totals
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-  jobs = perTab; runs = {}
+  jobs = perTab; runs = {}; totals = () => 1
   api.get.mockImplementation(async (url, cfg) => {
+    if (url === '/jobs' && cfg.params.limit === 0) return { data: { total: totals(cfg.params), jobs: [] } }
     if (url === '/jobs') return { data: await jobs(cfg.params) }
     if (url === '/job-preferences') return { data: { preferences: EMPTY_PREFS, taxonomy: { job_functions: [], levels: [], job_types: [], work_models: [] } } }
+    if (url === '/jobs/facets') return { data: { statuses: [{ name: 'new', count: 9 }, { name: 'saved', count: 9 }] } }
     if (url.startsWith('/monitor/run/')) return { data: await runs[url.split('/').pop()] }
     return { data: {} }
   })
@@ -92,4 +94,16 @@ it('removing a job from Saved lowers the count', async () => {
   await click(screen.getAllByTitle('Saved — click to unsave')[0])
   expect(screen.getByText('1 job')).toBeTruthy()
   expect(screen.queryByText(/^Show/)).toBeNull()
+})
+
+it('every tab badge counts that tab\'s own list, whichever tab is open', async () => {
+  totals = ({ status, origin, recommended }) => (recommended ? 12 : origin ? 3 : status === 'saved' ? 5 : 7)
+  const badges = () => screen.getAllByRole('tab').map((t) => t.textContent)
+  const want = ['Recommended12', 'Saved5', 'Applied7', 'External3']
+  await open()
+  expect(badges()).toEqual(want)
+  for (const name of ['Saved', 'Applied', 'External']) {
+    await click(tab(name))
+    expect(badges()).toEqual(want)
+  }
 })

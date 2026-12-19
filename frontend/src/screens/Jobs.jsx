@@ -248,6 +248,7 @@ export default function Jobs() {
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [facets, setFacets] = useState({})
+  const [tabCount, setTabCount] = useState(null)
   const [pending, setPending] = useState({})   // job id -> { run_id, type }
   const [refreshing, setRefreshing] = useState(false)
   const { toasts, push: pushToast, dismiss } = useToasts()
@@ -264,13 +265,11 @@ export default function Jobs() {
   useEffect(() => { const t = setTimeout(() => setDq(q.trim()), 350); return () => clearTimeout(t) }, [q])
   useEffect(() => { if (open !== 'location') setLocQ('') }, [open])
 
-  const params = useMemo(() => {
-    if (!prefs) return null
-    const p = { status: TABS.find(([k]) => k === tab)[2] }
-    const tabDef = TABS.find(([k]) => k === tab)
-    if (tabDef?.[3]) p.origin = tabDef[3]
+  const paramsByTab = useMemo(() => prefs && Object.fromEntries(TABS.map(([k, , status, origin]) => {
+    const p = { status }
+    if (origin) p.origin = origin
     if (dq) p.title_search = dq
-    if (tab === 'recommended') p.recommended = 1
+    if (k === 'recommended') p.recommended = 1
     if (prefs.job_functions.length) p.job_function = prefs.job_functions.join(',')
     if (prefs.levels.length) p.level = prefs.levels.join(',')
     if (prefs.job_types.length) p.job_type = prefs.job_types.join(',')
@@ -282,8 +281,9 @@ export default function Jobs() {
     // A picked place is more specific than the country it sits in, so it wins.
     const loc = places.length ? places : prefs.countries
     if (loc.length) p.location = loc.join(',')
-    return p
-  }, [tab, dq, prefs, places])
+    return [k, p]
+  })), [dq, prefs, places])
+  const params = paramsByTab?.[tab]
 
   // `keep` re-reads every row already shown, so a background refresh does not
   // fold "Show more" back to the first page (200 is the API's limit).
@@ -293,6 +293,9 @@ export default function Jobs() {
     if (!params) return
     const current = () => loadRef.current === load
     setLoading(true)
+    // each tab's badge is the total of that tab's own list (limit 0 = count only)
+    if (!append) Promise.all(TABS.map(([k]) => api.get('/jobs', { params: { ...paramsByTab[k], limit: 0, brief: 1 } }).then(({ data }) => [k, data.total || 0])))
+      .then((rows) => { if (current()) setTabCount(Object.fromEntries(rows)) }).catch(() => { /* badges keep their last counts */ })
     try {
       const offset = append ? jobsRef.current.length : 0
       const limit = keep ? Math.min(200, Math.max(PAGE, jobsRef.current.length)) : PAGE
@@ -308,7 +311,7 @@ export default function Jobs() {
       if (append) pushToast({ kind: 'error', msg: errMsg(e, 'Could not load more jobs') })
       else if (!keep) setErr(true)
     } finally { if (current()) setLoading(false) }
-  }, [params, sort, pushToast])
+  }, [params, paramsByTab, sort, pushToast])
   loadRef.current = load
   // for callbacks that outlive a render (Undo, timers): re-read whatever is on screen now
   const reload = () => loadRef.current(false, true)
@@ -396,8 +399,6 @@ export default function Jobs() {
     pushToast({ kind: 'progress', msg: q.trim() ? `Now also searching boards for "${q.trim()}"` : 'Search term cleared from your preferences' })
   }
 
-  const statusCount = Object.fromEntries((facets.statuses || []).map((x) => [x.name, x.count]))
-  const tabCount = { recommended: (statusCount.new || 0) + (statusCount.saved || 0), saved: statusCount.saved || 0, applied: statusCount.applied || 0, external: statusCount.new || 0 }
   const countOf = (list, name) => (list || []).find((x) => x.name === name)?.count
   const labelsOf = (ids, options) => (options || []).filter((o) => (ids || []).includes(o.id)).map((o) => o.label)
   const multiLabel = (base, ids, options) => {
@@ -448,7 +449,7 @@ export default function Jobs() {
             {TABS.map(([k, label]) => (
               <button key={k} type="button" role="tab" aria-selected={tab === k} className="v2-tabbtn" onClick={() => setTab(k)}>
                 {label}
-                {facets.statuses && <span style={{ fontSize: 'var(--t-11)', padding: '1px 7px', borderRadius: 'var(--radius-round)', background: 'var(--surface-2)', color: 'var(--text-2)' }}>{tabCount[k]}</span>}
+                {tabCount && <span style={{ fontSize: 'var(--t-11)', padding: '1px 7px', borderRadius: 'var(--radius-round)', background: 'var(--surface-2)', color: 'var(--text-2)' }}>{tabCount[k]}</span>}
               </button>
             ))}
           </div>
