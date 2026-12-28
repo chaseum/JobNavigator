@@ -10,24 +10,34 @@ function dashboardHost(serverUrl) {
   try { return new URL(serverUrl || 'http://localhost').hostname.toLowerCase() } catch { return 'localhost' }
 }
 
+let frameRulesQueue = Promise.resolve();
+
 function setupFrameRules() {
-  chrome.storage.sync.get(['serverUrl', 'previewUnblock'], (settings) => {
-    const host = dashboardHost(settings.serverUrl);
-    const DNR = chrome.declarativeNetRequest;
-    // popup toggle "Posting preview": off removes the rules entirely
-    if (settings.previewUnblock === false) {
-      chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 2] }, () => console.log('Frame header rules off'));
-      return;
-    }
-    const condition = {
-      urlFilter: "*",
-      resourceTypes: [DNR.ResourceType.SUB_FRAME],
-      initiatorDomains: [host],
-      // never the dashboard's own responses: its cached-page reader is sandboxed by a CSP header
-      excludedRequestDomains: [host],
-    };
-    chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1, 2] }, () => {
-      chrome.declarativeNetRequest.updateSessionRules({
+  frameRulesQueue = frameRulesQueue.then(() => new Promise((resolve) => {
+    chrome.storage.sync.get(['serverUrl', 'previewUnblock'], (settings) => {
+      const host = dashboardHost(settings.serverUrl);
+      const DNR = chrome.declarativeNetRequest;
+      // popup toggle "Posting preview": off removes the rules entirely
+      if (settings.previewUnblock === false) {
+        DNR.updateSessionRules({ removeRuleIds: [1, 2] }, () => {
+          if (chrome.runtime.lastError) {
+            console.error('Failed to remove rules:', chrome.runtime.lastError.message || chrome.runtime.lastError);
+          } else {
+            console.log('Frame header rules off');
+          }
+          resolve();
+        });
+        return;
+      }
+      const condition = {
+        urlFilter: "*",
+        resourceTypes: [DNR.ResourceType.SUB_FRAME],
+        initiatorDomains: [host],
+        // never the dashboard's own responses: its cached-page reader is sandboxed by a CSP header
+        excludedRequestDomains: [host],
+      };
+      DNR.updateSessionRules({
+        removeRuleIds: [1, 2],
         addRules: [
           {
             id: 1,
@@ -56,22 +66,46 @@ function setupFrameRules() {
         ]
       }, () => {
         if (chrome.runtime.lastError) {
-          console.error('Failed to add rules:', chrome.runtime.lastError);
+          console.error('Failed to add rules:', chrome.runtime.lastError.message || chrome.runtime.lastError);
         } else {
           console.log('Frame header rules installed for frames opened by', host);
         }
+        resolve();
       });
     });
-  });
+  }));
+  return frameRulesQueue;
+}
+
+// Pages whose own script blanks them inside a foreign frame (frame_unblank.js says which and what it
+// shows again; it acts only in a frame whose parent is the dashboard). Every page, because the
+// anti-clickjack pattern it undoes is on many career sites. Registered at run time rather than in
+// the manifest, so a change needs only a reload of the extension, not a remove and reinstall.
+const FRAME_UNBLANK_MATCHES = ['http://*/*', 'https://*/*'];
+
+async function setupFrameUnblank() {
+  const script = {
+    id: 'frame-unblank', matches: FRAME_UNBLANK_MATCHES, js: ['frame_unblank.js'],
+    allFrames: true, runAt: 'document_start', persistAcrossSessions: true,
+  };
+  try {
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [script.id] });
+    if (existing.length) await chrome.scripting.updateContentScripts([script]);
+    else await chrome.scripting.registerContentScripts([script]);
+  } catch (e) {
+    console.error('Failed to register frame_unblank.js:', e && e.message ? e.message : e);
+  }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log('JobNavigator extension installed');
   setupFrameRules();
+  setupFrameUnblank();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   setupFrameRules();
+  setupFrameUnblank();
 });
 
 // The rules are scoped to the dashboard's host, so they follow the server URL.
@@ -81,6 +115,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // Also run immediately in case service worker restarts
 setupFrameRules();
+setupFrameUnblank();
 
 // --- LinkedIn Capture ---
 
@@ -102,6 +137,30 @@ function updateBadge() {
 
 function backupToSession() {
   chrome.storage.session.set({ linkedinCapturedIds: Array.from(capturedIds) });
+}
+
+// MT-18 / QA F1: the account every backend call acts for. Chosen (and PIN-checked) in the
+// popup, which stores the signed API token the server issued for it (POST
+// /api/auth/verify-pin) in chrome.storage.local (per browser profile, not synced) next to
+// the id it shows. Nothing stored = no X-Account-Token header (a one-account server then
+// uses its owner, as before). A bare account id is never sent: the server ignores it.
+async function addAccountHeader(headers) {
+  const { accountToken } = await chrome.storage.local.get('accountToken');
+  if (accountToken) headers['X-Account-Token'] = accountToken;
+  return headers;
+}
+
+// 401 invalid_account_token = the account was removed, its PIN changed, or the token
+// expired: forget it; the popup says "pick again".
+async function noteAccountGone(resp) {
+  if (resp.status !== 401) return;
+  try {
+    const d = await resp.clone().json();
+    if (d && d.detail === 'invalid_account_token') {
+      await chrome.storage.local.remove(['accountId', 'accountToken']);
+      await chrome.storage.local.set({ accountRemoved: true });
+    }
+  } catch (_) { /* not JSON */ }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -137,6 +196,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const headers = { 'Content-Type': 'application/json' };
         if (apiKey) headers['X-API-Key'] = apiKey;
+        await addAccountHeader(headers);
 
         const resp = await fetch(`${serverUrl}/api/jobs/linkedin-import`, {
           method: 'POST',
@@ -145,6 +205,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
 
         if (!resp.ok) {
+          await noteAccountGone(resp);
           sendResponse({ error: `Server error: ${resp.status}` });
           return;
         }
@@ -182,6 +243,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const headers = { 'Content-Type': 'application/json' };
         if (apiKey) headers['X-API-Key'] = apiKey;
+        await addAccountHeader(headers);
 
         const resp = await fetch(`${serverUrl}/api/autofill/answer`, {
           method: 'POST',
@@ -195,6 +257,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
 
         if (!resp.ok) {
+          await noteAccountGone(resp);
           sendResponse({ error: `Server error: ${resp.status}` });
           return;
         }
@@ -218,6 +281,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const headers = { 'Content-Type': 'application/json' };
         if (apiKey) headers['X-API-Key'] = apiKey;
+        await addAccountHeader(headers);
 
         const resp = await fetch(`${serverUrl}/api/persona/qa-bank`, {
           method: 'POST',
@@ -229,6 +293,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
 
         if (!resp.ok) {
+          await noteAccountGone(resp);
           sendResponse({ error: `Server error: ${resp.status}` });
           return;
         }
@@ -251,8 +316,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const headers = {};
         if (apiKey) headers['X-API-Key'] = apiKey;
+        await addAccountHeader(headers);
         const resp = await fetch(`${serverUrl}/api/autofill/config`, { headers });
         if (!resp.ok) {
+          await noteAccountGone(resp);
           sendResponse({ error: `Server error: ${resp.status}` });
           return;
         }
@@ -285,6 +352,7 @@ chrome.runtime.onConnect.addListener((port) => {
       try {
         const headers = { 'Content-Type': 'application/json' };
         if (apiKey) headers['X-API-Key'] = apiKey;
+        await addAccountHeader(headers);
         const resp = await fetch(`${serverUrl}/api/autofill/answer/stream`, {
           method: 'POST',
           headers,
@@ -298,6 +366,7 @@ chrome.runtime.onConnect.addListener((port) => {
           signal: aborter.signal,
         });
         if (!resp.ok || !resp.body) {
+          await noteAccountGone(resp);
           post({ type: 'error', error: `Server error: ${resp.status}` });
           return;
         }

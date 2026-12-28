@@ -4,10 +4,13 @@ import asyncio
 import json
 import logging
 import time
-from backend.analyzer.llm_client import call_llm
+from backend.analyzer.llm_client import call_llm, llm_feature
 from backend.analyzer.llm_logger import log_llm_call
 from backend.analyzer.model_json import UNPARSEABLE_MESSAGE, parse_model_json
-from backend.models.db import SessionLocal, Job, Setting
+from backend.models.db import SessionLocal, Job
+from backend.accounts.settings import get_setting
+from backend.scraper._shared.link_kinds import job_link
+from backend.scraper._shared.levels_jobs import is_levels_job
 
 logger = logging.getLogger("jobnavigator.cv_scorer")
 
@@ -131,6 +134,10 @@ def _flatten_resume(json_data: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
+from backend.analyzer.score_keys import (  # noqa: E402
+    PERSONA, TAILORED, ScoringSet, display_best, key_for, keyed, names_for,
+)
+
 # Reserved id used in selected_resume_ids / default_resume_id to mean
 # "score against Persona.resume_content as a virtual Resume named 'Persona'".
 _PERSONA_KEY = "persona"
@@ -138,25 +145,27 @@ _PERSONA_DISPLAY = "Persona"
 
 
 def _get_persona_text(db) -> dict:
-    """Return {'Persona': flattened_text} when the singleton persona has non-empty resume_content, else {} — only resume_content is used for scoring."""
-    from backend.models.db import Persona
-    p = db.query(Persona).filter(Persona.id == 1).first()
+    """Return {'Persona': flattened_text} when the current account's persona has non-empty resume_content, else {} — only resume_content is used for scoring."""
+    from backend.accounts.owned import get_persona
+    p = get_persona(db, create=False)
     if not p:
         return {}
     text = _flatten_resume(p.resume_content or {})
     if not text:
         return {}
-    return {_PERSONA_DISPLAY: text}
+    out = ScoringSet()
+    out.add(_PERSONA_DISPLAY, text, PERSONA)
+    return out
 
 
 def _get_resume_texts(db) -> dict:
     """Return {Resume.name: flattened_text} for every base Resume + Persona (if populated, always last), ordered by Resume.id for stable cache keys."""
     from backend.models.db import Resume
-    out = {}
+    out = ScoringSet()
     for r in db.query(Resume).filter(Resume.is_base == True).order_by(Resume.id).all():
         text = _flatten_resume(r.json_data or {})
         if text:
-            out[r.name] = text
+            out.add(r.name, text, str(r.id))
     out.update(_get_persona_text(db))
     return out
 
@@ -164,18 +173,29 @@ def _get_resume_texts(db) -> dict:
 def _get_default_resume(db) -> dict:
     """Return {Resume.name: flat_text} for the default Resume (special id 'persona' returns persona text); empty dict if not set or not found."""
     from backend.models.db import Resume
-    row = db.query(Setting).filter(Setting.key == "default_resume_id").first()
-    if not row or not row.value:
+    # Résumé query is account-scoped: an id from another account finds nothing.
+    default_id = (get_setting(db, "default_resume_id") or "").strip()
+    if not default_id:
         return {}
-    if row.value == _PERSONA_KEY:
+    if default_id == _PERSONA_KEY:
         return _get_persona_text(db)
-    r = db.query(Resume).filter(Resume.id == row.value, Resume.is_base == True).first()
+    # R3-05: a stored value that is not a UUID counts as unset (Postgres would raise a
+    # DataError in the scoring sweep otherwise).
+    import uuid as _uuid
+    try:
+        rid = _uuid.UUID(default_id)
+    except ValueError:
+        logger.warning("default_resume_id %r is not a résumé id; ignored", default_id)
+        return {}
+    r = db.query(Resume).filter(Resume.id == rid, Resume.is_base == True).first()
     if not r:
         return {}
     text = _flatten_resume(r.json_data or {})
     if not text:
         return {}
-    return {r.name: text}
+    out = ScoringSet()
+    out.add(r.name, text, str(r.id))
+    return out
 
 
 def _get_resume_texts_for_company(db, company) -> dict:
@@ -183,13 +203,13 @@ def _get_resume_texts_for_company(db, company) -> dict:
     from backend.models.db import Resume
     selected = getattr(company, "selected_resume_ids", None) or []
     if selected:
-        out = {}
+        out = ScoringSet()
         resume_ids = [s for s in selected if s != _PERSONA_KEY]
         if resume_ids:
             for r in db.query(Resume).filter(Resume.is_base == True, Resume.id.in_(resume_ids)).order_by(Resume.id).all():
                 text = _flatten_resume(r.json_data or {})
                 if text:
-                    out[r.name] = text
+                    out.add(r.name, text, str(r.id))
         if _PERSONA_KEY in selected:
             out.update(_get_persona_text(db))
         if out:
@@ -207,7 +227,7 @@ def _cv_texts_for_ids(db, cv_ids: list) -> dict:
     'persona' id; no is_base filter — explicit IDs are the caller's responsibility.
     """
     from backend.models.db import Resume
-    cv_texts = {}
+    cv_texts = ScoringSet()
     resume_ids = [c for c in cv_ids if c != _PERSONA_KEY]
     if resume_ids:
         resumes = db.query(Resume).filter(Resume.id.in_(resume_ids)).order_by(Resume.id).all()
@@ -218,13 +238,11 @@ def _cv_texts_for_ids(db, cv_ids: list) -> dict:
             text = _flatten_resume(r.json_data or {})
             if not text:
                 continue
-            if r.is_base:
-                label = r.name
-            elif tailored_count == 1:
-                label = "Tailored"
+            if not r.is_base and tailored_count == 1:
+                cv_texts.add(TAILORED, text, TAILORED)
             else:
-                label = r.name  # disambiguate; loses the short-chip nicety, but no data loss
-            cv_texts[label] = text
+                # A base, or one of several tailored copies: stored by its id, shown by its name.
+                cv_texts.add(r.name, text, str(r.id))
     if _PERSONA_KEY in cv_ids:
         cv_texts.update(_get_persona_text(db))
     return cv_texts
@@ -252,11 +270,40 @@ def _job_text_from_row(job) -> str | None:
         return description.strip()
 
     cached = getattr(job, "cached_page_text", None)
-    if cached and len(cached.strip()) > 50:
+    # a levels.fyi job page caches as a cookie banner: its text is in the page data (_levels_text)
+    if cached and len(cached.strip()) > 50 and not is_levels_job(job_link(job) or ""):
         logger.info(f"Job {job.id}: using cached_page_text (no description)")
         return cached.strip()
 
     return None
+
+
+async def _levels_text(job_id, url: str) -> str | None:
+    """A levels.fyi job's description from its page data, saved on the job. A job whose data names
+    no employer link is applied to on levels.fyi, so it becomes Easy Apply (levels_jobs). Opens one
+    short session after the fetch, like _fetch_job_text."""
+    from backend.scraper._shared.levels_jobs import fetch_job
+    from backend.scraper._shared.link_kinds import BOARD, mark_easy_apply
+    data = await fetch_job(url)
+    if not data:
+        logger.info(f"Job {job_id}: no job data on its levels.fyi page")
+        return None
+    desc = data.get("description")
+    db = SessionLocal()
+    try:
+        row = db.query(Job).filter(Job.id == job_id).first()
+        if row is not None:
+            if desc and not (row.description or "").strip():
+                row.description = desc
+            if not data.get("application_url") and not row.apply_url and row.link_kind in (BOARD, None):
+                mark_easy_apply(row)
+            db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Job {job_id}: could not save the levels.fyi description: {e}")
+    finally:
+        db.close()
+    return desc
 
 
 async def _fetch_job_text(job_id, url: str) -> str | None:
@@ -268,6 +315,8 @@ async def _fetch_job_text(job_id, url: str) -> str | None:
     """
     if not url:
         return None
+    if is_levels_job(url):
+        return await _levels_text(job_id, url)
     logger.info(f"Job {job_id}: no text available, fetching live page")
     try:
         from backend.api.routes_applications import _cache_job_page
@@ -301,7 +350,7 @@ async def _get_job_text(job: Job, db=None) -> str | None:
         return text
     if db is None:
         return None
-    text = await _fetch_job_text(job.id, getattr(job, "url", None))
+    text = await _fetch_job_text(job.id, job_link(job))
     if text and db is not None:
         try:
             db.refresh(job)
@@ -325,17 +374,15 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
         return None
 
     if len(cv_texts) < 1:
-        logger.warning("No CVs uploaded, skipping scoring")
+        logger.info("No base résumés, skipping scoring")
         return None
 
     # Read prompts + model from settings (quick DB read, released immediately)
     settings_db = db or SessionLocal()
     try:
-        rubric_row = settings_db.query(Setting).filter(Setting.key == "scoring_rubric").first()
-        rubric = rubric_row.value if rubric_row and rubric_row.value else ""
+        rubric = get_setting(settings_db, "scoring_rubric") or ""
         schema_key = "scoring_output_full" if depth == "full" else "scoring_output_light"
-        schema_row = settings_db.query(Setting).filter(Setting.key == schema_key).first()
-        output_schema = schema_row.value if schema_row and schema_row.value else ""
+        output_schema = get_setting(settings_db, schema_key) or ""
         # Scoring can override the Primary model (empty = use Primary); the Fallback
         # is applied inside call_llm regardless, which reports the pair that answered.
         from backend.analyzer.llm_client import resolve_llm_config
@@ -344,8 +391,7 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
         model_for_log = _cfg["model"]
         scoring_api_key = _cfg["api_key"]
         scoring_effort = _cfg["effort"]
-        cache_row = settings_db.query(Setting).filter(Setting.key == "prompt_caching_enabled").first()
-        caching_enabled = (cache_row.value if cache_row else "true").strip().lower() == "true"
+        caching_enabled = get_setting(settings_db, "prompt_caching_enabled", "true").strip().lower() == "true"
     finally:
         if not db:
             settings_db.close()
@@ -383,12 +429,17 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
     return_value = None
 
     try:
-        # Honor the prompt_caching_enabled setting — setting cached_prefix=None disables
-        # the cache_control block on the Anthropic request, so caching is fully off.
-        effective_prefix = cached_prefix if caching_enabled else None
-        resp = await call_llm(user_prompt, system_msg, max_tokens, cached_prefix=effective_prefix,
-                              provider=provider_for_log, model=model_for_log, api_key=scoring_api_key,
-                              effort=scoring_effort)
+        # Honor the prompt_caching_enabled setting: with caching off the rubric, résumés and
+        # schema go in front of the job text in the prompt itself, so no cache_control block is
+        # sent. (They used to be dropped with the prefix, which left the model only the JD.)
+        if caching_enabled:
+            effective_prefix, effective_prompt = cached_prefix, user_prompt
+        else:
+            effective_prefix, effective_prompt = None, f"{cached_prefix}\n\n{user_prompt}"
+        with llm_feature("scoring"):
+            resp = await call_llm(effective_prompt, system_msg, max_tokens, cached_prefix=effective_prefix,
+                                  provider=provider_for_log, model=model_for_log, api_key=scoring_api_key,
+                                  effort=scoring_effort)
         text = resp["text"]
         usage = resp.get("usage", usage)
         # If call_llm fell back to the secondary pair, log what actually ran.
@@ -427,7 +478,7 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
     except json.JSONDecodeError as e:
         call_success = False
         call_error = UNPARSEABLE_MESSAGE
-        logger.error(f"Failed to parse LLM response as JSON: {e}")
+        logger.error(f"Failed to parse LLM response as JSON: {e} — raw head: {(text or '')[:200]!r}")
     except Exception as e:
         call_success = False
         call_error = str(e)
@@ -460,6 +511,29 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
     return return_value
 
 
+# A "New job" alert is for a job found this recently. Scoring follows the hourly scrape, so a
+# new job is scored within minutes; a row without scores that is older was put back in the
+# feed by a data change. On 2026-11-29 the posting-key migration (readers v11) returned 177
+# hidden copies with status "new", and their first scoring sent 22 alerts for jobs found
+# weeks before, most of them skipped or applied to under another copy.
+ALERT_MAX_AGE_HOURS = 24
+
+
+def _alert_due(job: Job, status: str) -> bool:
+    """True when a scored job gets a "New job" alert: the new-job pass only (a saved job is
+    not new) and a job found within ALERT_MAX_AGE_HOURS. A job with no discovery time keeps
+    the alert."""
+    from datetime import datetime, timedelta, timezone
+    if status != "new":
+        return False
+    found = job.discovered_at
+    if found is None:
+        return True
+    if found.tzinfo is None:            # SQLite returns naive UTC
+        found = found.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - found <= timedelta(hours=ALERT_MAX_AGE_HOURS)
+
+
 def _alert_snapshot(job: Job):
     """Detached copy of the fields `telegram.send_job_alert` reads.
 
@@ -468,15 +542,24 @@ def _alert_snapshot(job: Job):
     """
     from types import SimpleNamespace
     return SimpleNamespace(
-        id=job.id, company=job.company, title=job.title, url=job.url,
+        id=job.id, company=job.company, title=job.title, url=job_link(job),
         location=job.location, remote=job.remote,
         salary_min=job.salary_min, salary_max=job.salary_max,
         h1b_verdict=job.h1b_verdict,
         h1b_company_lca_count=job.h1b_company_lca_count,
         h1b_company_approval_rate=job.h1b_company_approval_rate,
         h1b_jd_flag=job.h1b_jd_flag, h1b_jd_snippet=job.h1b_jd_snippet,
-        cv_scores=dict(job.cv_scores or {}),
+        # By name, as the alert shows them (stored by résumé id, score_keys.py).
+        cv_scores=_display_scores(job),
     )
+
+
+def _display_scores(job) -> dict:
+    from sqlalchemy.orm import object_session
+    from backend.analyzer.score_keys import display, resume_names
+    sess = object_session(job)
+    names = resume_names(sess) if sess is not None else {}
+    return display(dict(job.cv_scores or {}), None, None, getattr(job, "cv_score_names", None), names)[0] or {}
 
 
 def _find_company_for_job(db, job: Job):
@@ -497,6 +580,19 @@ def unscored_filter():
     return (Job.cv_scores == None) | (cast(Job.cv_scores, Text) == "{}")
 
 
+# QA F6 / R4-01: job ids a running sweep has picked and not yet finished with. Two sweeps
+# can overlap (a manual run's sweep and the scheduled one, or the saved-job pass and the
+# new-job pass of one account); each takes only jobs nobody holds, so a job is never sent
+# to the LLM twice. The claim is taken in the same synchronous step as the batch query (no
+# await in between), which is atomic on the one event loop, and released when the sweep
+# ends. Job ids are UUIDs, unique across accounts, so one set serves every account.
+_sweep_claims: set = set()
+
+
+def claimed_jobs() -> frozenset:
+    return frozenset(_sweep_claims)
+
+
 async def analyze_unscored_jobs(status: str = "saved"):
     """Score all unscored jobs against uploaded CVs in batches of 20; status='saved' scores saved jobs, status='new' scores new jobs from auto_scoring_depth != 'off' entities only.
 
@@ -505,25 +601,57 @@ async def analyze_unscored_jobs(status: str = "saved"):
     A batch used to hold one connection from the first query to the last commit,
     LLM calls included, so a slow provider pinned a pooled connection for the
     whole run.
+
+    A job another sweep is scoring right now is left to that sweep (`_sweep_claims`).
     """
+    # Jobs this pass has already handled. A transient LLM failure leaves
+    # cv_scores NULL on purpose (so the next pass retries), which without this
+    # would make the `while True` loop re-select the same batch forever. These are
+    # also exactly the claims this pass holds.
+    attempted: set = set()
+    try:
+        await _analyze_unscored_jobs(status, attempted)
+    finally:
+        _sweep_claims.difference_update(attempted)
+
+
+# QA V-05: an account without base résumés is a normal state (a member that copied
+# only companies), not a problem. Say so once at info per account, then stay quiet
+# (debug) on every later tick until a base résumé appears.
+NO_BASE_RESUMES_MESSAGE = "No base résumés in this account, skipping the scoring pass"
+_no_resume_logged: set = set()
+
+
+def _account_key():
+    from backend.accounts.context import current_account
+    return current_account.get()
+
+
+def _log_no_base_resumes():
+    key = _account_key()
+    if key in _no_resume_logged:
+        logger.debug(NO_BASE_RESUMES_MESSAGE)
+        return
+    _no_resume_logged.add(key)
+    logger.info(NO_BASE_RESUMES_MESSAGE)
+
+
+async def _analyze_unscored_jobs(status: str, attempted: set):
     from types import SimpleNamespace
     from sqlalchemy import or_, func
     from backend.models.db import Search, Company as CompanyModel
 
     batch_size = 20
     total_scored = 0
-    # Jobs this pass has already handled. A transient LLM failure leaves
-    # cv_scores NULL on purpose (so the next pass retries), which without this
-    # would make the `while True` loop re-select the same batch forever.
-    attempted: set = set()
 
     # -- Phase 0: per-run constants (short session, no network) --------------
     db = SessionLocal()
     try:
         default_cv_texts = _get_default_resume(db) or _get_resume_texts(db)
         if not default_cv_texts:
-            logger.warning("No CVs uploaded yet, skipping analysis pipeline")
+            _log_no_base_resumes()
             return
+        _no_resume_logged.discard(_account_key())
 
         # For "new" jobs, only score those from entities with auto_scoring_depth != 'off'
         auto_score_filter = None
@@ -550,10 +678,8 @@ async def analyze_unscored_jobs(status: str = "saved"):
             auto_score_filter = or_(*conditions)
 
         # Per-run constants -- hoisted out of the per-job loop (were re-queried per job)
-        default_depth_row = db.query(Setting).filter(Setting.key == "scoring_default_depth").first()
-        default_depth = default_depth_row.value if default_depth_row and default_depth_row.value else "light"
-        threshold_row = db.query(Setting).filter(Setting.key == "fit_score_threshold").first()
-        alert_threshold = int(threshold_row.value) if threshold_row else 60
+        default_depth = get_setting(db, "scoring_default_depth") or "light"
+        alert_threshold = int(get_setting(db, "fit_score_threshold", "60"))
     finally:
         db.close()
 
@@ -572,17 +698,22 @@ async def analyze_unscored_jobs(status: str = "saved"):
                 q = q.filter(Job.status == status)
                 if auto_score_filter is not None:
                     q = q.filter(auto_score_filter)
-            if attempted:
-                q = q.filter(Job.id.notin_(list(attempted)))
+            # Our own handled jobs plus everything another sweep holds right now.
+            skip = attempted | _sweep_claims
+            if skip:
+                q = q.filter(Job.id.notin_(list(skip)))
 
             unscored = q.limit(batch_size).all()
             if not unscored:
                 break
+            # Claim the batch before anything is awaited (R4-01).
+            for job in unscored:
+                attempted.add(job.id)
+                _sweep_claims.add(job.id)
 
             logger.info(f"Analyzing batch of {len(unscored)} unscored jobs (total so far: {total_scored})")
 
             for job in unscored:
-                attempted.add(job.id)
                 company = _find_company_for_job(db, job)
                 cv_texts = _get_resume_texts_for_company(db, company) if company else default_cv_texts
 
@@ -609,8 +740,8 @@ async def analyze_unscored_jobs(status: str = "saved"):
                 preloaded_text = _job_text_from_row(job)
                 if preloaded_text:
                     to_score.append((job_ref, cv_texts, depth, preloaded_text))
-                elif job.url:
-                    needs_fetch.append((job_ref, cv_texts, depth, job.url))
+                elif job_link(job):
+                    needs_fetch.append((job_ref, cv_texts, depth, job_link(job)))
                 else:
                     job.cv_scores = {"_skipped": "no_text_available"}
                     job.best_cv_score = None
@@ -681,7 +812,9 @@ async def analyze_unscored_jobs(status: str = "saved"):
                         )
                         total_scored += 1
                         continue
-                    job.cv_scores = scores
+                    # The model answers by label (the résumé's name); stored by résumé id.
+                    job.cv_scores = keyed(scores, cv_texts)
+                    job.cv_score_names = {**(job.cv_score_names or {}), **names_for(cv_texts, scores)}
                     # Precompute max score for fast DB filtering
                     try:
                         _scores = job.cv_scores or {}
@@ -689,9 +822,9 @@ async def analyze_unscored_jobs(status: str = "saved"):
                         job.best_cv_score = max(_numeric) if _numeric else None
                     except (ValueError, TypeError):
                         job.best_cv_score = None
-                    job.best_cv = result.get("best_cv", "")
+                    job.best_cv = key_for(result.get("best_cv", ""), cv_texts)
 
-                    # Store scoring report per CV (nested dict keyed by CV name)
+                    # Store scoring report per résumé (nested dict keyed like cv_scores)
                     if result.get("_scoring_report"):
                         report = result["_scoring_report"]
                         existing = dict(job.scoring_report or {})
@@ -699,9 +832,9 @@ async def analyze_unscored_jobs(status: str = "saved"):
                         if existing and "summary" in existing:
                             old_cv = existing.pop("scored_with", job.best_cv or "Unknown")
                             existing = {old_cv: existing}
-                        scored_cv_names = list(scores.keys())
-                        cv_name = scored_cv_names[0] if len(scored_cv_names) == 1 else job.best_cv or scored_cv_names[0]
-                        existing[cv_name] = report
+                        scored_keys = list(job.cv_scores.keys())
+                        cv_key = scored_keys[0] if len(scored_keys) == 1 else job.best_cv or scored_keys[0]
+                        existing[cv_key] = report
                         job.scoring_report = existing
 
                     numeric_scores = [v for v in scores.values() if isinstance(v, (int, float))]
@@ -709,11 +842,11 @@ async def analyze_unscored_jobs(status: str = "saved"):
                     score_summary = ", ".join(f"{k}={v}" for k, v in scores.items())
                     logger.info(
                         f"Scored {job.company} - {job.title}: "
-                        f"{score_summary}, Best={job.best_cv}"
+                        f"{score_summary}, Best={result.get('best_cv', '')}"
                     )
 
                     # Check if should trigger Telegram alert (threshold hoisted above loop)
-                    if best_score >= alert_threshold:
+                    if best_score >= alert_threshold and _alert_due(job, status):
                         alerts.append((_alert_snapshot(job), best_score))
                 else:
                     # Transient LLM failure: do NOT persist a _skipped sentinel, so
@@ -767,7 +900,7 @@ async def score_single_job(job_id: str, cv_ids: list = None, depth: str = "full"
 
         job_title = job.title
         job_company = job.company
-        job_url = job.url
+        job_url = job_link(job)
 
         if cv_ids:
             cv_texts = _cv_texts_for_ids(db, cv_ids)
@@ -811,9 +944,12 @@ async def score_single_job(job_id: str, cv_ids: list = None, depth: str = "full"
         if not isinstance(new_scores, dict):
             logger.warning(f"Job {job_id}: rescore result has invalid scores — not persisting")
             return "Malformed LLM response - not persisted"
+        # The model answers by label (the résumé's name); stored by résumé id.
+        new_scores = keyed(new_scores, cv_texts)
         merged = dict(job.cv_scores or {})
         merged.update(new_scores)
         job.cv_scores = merged
+        job.cv_score_names = {**(job.cv_score_names or {}), **names_for(cv_texts, result.get("scores"))}
         # Precompute max score for fast DB filtering (Task 2)
         try:
             _scores = job.cv_scores or {}
@@ -826,7 +962,7 @@ async def score_single_job(job_id: str, cv_ids: list = None, depth: str = "full"
         if numeric_merged:
             job.best_cv = max(numeric_merged, key=numeric_merged.get)
         else:
-            job.best_cv = result.get("best_cv", "")
+            job.best_cv = key_for(result.get("best_cv", ""), cv_texts)
 
         if result.get("_scoring_report"):
             report = result["_scoring_report"]
@@ -834,9 +970,9 @@ async def score_single_job(job_id: str, cv_ids: list = None, depth: str = "full"
             if existing and "summary" in existing:
                 old_cv = existing.pop("scored_with", job.best_cv or "Unknown")
                 existing = {old_cv: existing}
-            scored_cv_names = list(new_scores.keys())
-            cv_name = scored_cv_names[0] if len(scored_cv_names) == 1 else job.best_cv or scored_cv_names[0]
-            existing[cv_name] = report
+            scored_keys = list(new_scores.keys())
+            cv_key = scored_keys[0] if len(scored_keys) == 1 else job.best_cv or scored_keys[0]
+            existing[cv_key] = report
             job.scoring_report = existing
 
         db.commit()
@@ -847,8 +983,9 @@ async def score_single_job(job_id: str, cv_ids: list = None, depth: str = "full"
         log_activity("cv_score", f"Scored job '{job_title}' at {job_company}: best={best}", company=job_company)
 
         # Returned string becomes JobRun.result_summary (Stats -> Run history).
+        best_name = display_best(job, db=db)
         return (f"{job_title} - best {best}"
-                + (f" ({job.best_cv})" if job.best_cv else "")
+                + (f" ({best_name})" if best_name else "")
                 + f", {depth}")
     finally:
         db.close()

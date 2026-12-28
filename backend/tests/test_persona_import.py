@@ -15,15 +15,15 @@ def _seed(test_db):
 
 RESUME_JSON = {
     "header": {
-        "name": "Viktor Esadze",
+        "name": "Jordan Blake",
         "title": "Senior Project Manager",
         "contact_items": [
             {"text": "Boston, MA"},
-            {"text": "viktor@example.com", "url": "mailto:viktor@example.com"},
+            {"text": "jordan@example.com", "url": "mailto:jordan@example.com"},
             {"text": "+1 (617) 555-0142"},
-            {"text": "LinkedIn", "url": "https://linkedin.com/in/vesadze"},
-            {"text": "GitHub", "url": "https://github.com/vesadze"},
-            {"text": "Portfolio", "url": "https://vesadze.dev"},
+            {"text": "LinkedIn", "url": "https://linkedin.com/in/jblake"},
+            {"text": "GitHub", "url": "https://github.com/jblake"},
+            {"text": "Portfolio", "url": "https://jblake.dev"},
         ],
     },
     "summary": "PM with 9 years shipping platform work.",
@@ -61,15 +61,15 @@ def test_import_from_base_resume_maps_contact_and_content(api_client, test_db):
     data = resp.json()
 
     contact = data["persona"]["contact"]
-    assert contact["first_name"] == "Viktor"
-    assert contact["last_name"] == "Esadze"
-    assert contact["email"] == "viktor@example.com"
+    assert contact["first_name"] == "Jordan"
+    assert contact["last_name"] == "Blake"
+    assert contact["email"] == "jordan@example.com"
     assert contact["phone"] == "+1 (617) 555-0142"
     assert contact["city"] == "Boston"
     assert contact["state"] == "MA"
-    assert contact["linkedin"] == "https://linkedin.com/in/vesadze"
-    assert contact["github"] == "https://github.com/vesadze"
-    assert contact["portfolio"] == "https://vesadze.dev"
+    assert contact["linkedin"] == "https://linkedin.com/in/jblake"
+    assert contact["github"] == "https://github.com/jblake"
+    assert contact["portfolio"] == "https://jblake.dev"
     # seeded from the latest role in `experience`, not the header
     assert contact["current_company"] == "Acme Inc."
 
@@ -80,8 +80,8 @@ def test_import_from_base_resume_maps_contact_and_content(api_client, test_db):
     assert content["education"] == RESUME_JSON["education"]
     assert content["projects"] == RESUME_JSON["projects"]
     assert content["publications"] == []
-    # header never lands in resume_content — it becomes `contact`
-    assert "header" not in content
+    # the header feeds `contact` and is also kept: Persona-based tailoring and cover letters read the name from it
+    assert content["header"] == RESUME_JSON["header"]
 
     assert data["summary"] == {
         "roles": 2, "bullets": 3, "skill_groups": 2, "education": 1,
@@ -109,7 +109,7 @@ def test_import_overwrites_and_leaves_other_nodes_alone(api_client, test_db):
     got = resp.json()["persona"]
 
     # replaced, not merged
-    assert got["contact"]["first_name"] == "Viktor"
+    assert got["contact"]["first_name"] == "Jordan"
     # replaced too — the old value is gone, the imported résumé's latest role stands
     assert got["contact"]["current_company"] == "Acme Inc."
     assert got["resume_content"]["summary"] == RESUME_JSON["summary"]
@@ -131,7 +131,7 @@ def test_import_persists_and_logs_activity(api_client, test_db):
 
     test_db.expire_all()
     p = test_db.query(Persona).filter(Persona.id == 1).first()
-    assert p.contact["email"] == "viktor@example.com"
+    assert p.contact["email"] == "jordan@example.com"
     assert len(p.resume_content["experience"]) == 2
 
     # a second GET sees the same thing (flag_modified actually wrote)
@@ -156,6 +156,34 @@ def test_import_does_not_alias_the_resume_row(api_client, test_db):
 
     r = test_db.query(Resume).filter(Resume.id == base.id).first()
     assert r.json_data["experience"][0]["bullets"] == ["Shipped X", "Cut Y by 30%"]
+
+
+@pytest.mark.parametrize("header", [None, {}, "Jordan Blake", ["Jordan Blake"]])
+def test_import_without_a_usable_header_keeps_the_shape(api_client, test_db, header):
+    """A missing, empty or non-object header becomes an empty one, so the editor always has a header to write the name into."""
+    _seed(test_db)
+    base = _make_base(test_db, json_data={**RESUME_JSON, "header": header})
+
+    resp = api_client.post("/api/persona/import", json={"resume_id": str(base.id)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["persona"]["resume_content"]["header"] == {"name": "", "contact_items": []}
+
+
+def test_import_header_is_a_copy_of_the_resume_header(api_client, test_db):
+    """The persona's header is its own deep copy, so editing it later never reaches the résumé."""
+    _seed(test_db)
+    base = _make_base(test_db)
+    api_client.post("/api/persona/import", json={"resume_id": str(base.id)})
+
+    p = test_db.query(Persona).filter(Persona.id == 1).first()
+    p.resume_content["header"]["contact_items"].append({"text": "added later"})
+    p.resume_content["header"]["name"] = "Someone Else"
+    test_db.commit()
+    test_db.expire_all()
+
+    r = test_db.query(Resume).filter(Resume.id == base.id).first()
+    assert r.json_data["header"]["name"] == "Jordan Blake"
+    assert len(r.json_data["header"]["contact_items"]) == 6
 
 
 def test_import_tailored_copy_rejected(api_client, test_db):
@@ -236,14 +264,14 @@ def test_import_pdf_uses_the_resume_parser(api_client, test_db, monkeypatch):
 
     resp = api_client.post(
         "/api/persona/import",
-        files={"file": ("Viktor_PM_Resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        files={"file": ("Jordan_PM_Resume.pdf", b"%PDF-1.4 fake", "application/pdf")},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert seen["bytes"] == b"%PDF-1.4 fake"
-    assert body["summary"]["source"] == "pdf:Viktor_PM_Resume.pdf"
+    assert body["summary"]["source"] == "pdf:Jordan_PM_Resume.pdf"
     assert body["summary"]["roles"] == 2
-    assert body["persona"]["contact"]["email"] == "viktor@example.com"
+    assert body["persona"]["contact"]["email"] == "jordan@example.com"
     # import never persists a Resume
     assert test_db.query(Resume).count() == 0
 

@@ -1,4 +1,4 @@
-"""Persona endpoints — singleton record per applicant."""
+"""Persona endpoints — one record per account (backend.accounts.owned.get_persona)."""
 import copy
 import logging
 import re
@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from backend.accounts.owned import get_owned_or_404, get_persona as _account_persona
 from backend.models.db import get_db, Persona, Resume, utcnow
 from backend.api._input import str_field
 
@@ -44,12 +45,8 @@ def _to_dict(p: Persona) -> dict:
 
 @router.get("")
 def get_persona(db: Session = Depends(get_db)):
-    """Return the singleton Persona (id=1)."""
-    p = db.query(Persona).filter(Persona.id == 1).first()
-    if not p:
-        # Should never happen — seed_persona runs at startup. Guard anyway.
-        raise HTTPException(status_code=500, detail="Persona singleton missing — restart app to re-seed")
-    return _to_dict(p)
+    """Return the current account's Persona (created empty on first access)."""
+    return _to_dict(_account_persona(db))
 
 
 @router.patch("")
@@ -59,9 +56,7 @@ def update_persona(updates: dict, db: Session = Depends(get_db)):
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown persona node(s): {sorted(unknown)}")
 
-    p = db.query(Persona).filter(Persona.id == 1).first()
-    if not p:
-        raise HTTPException(status_code=500, detail="Persona singleton missing")
+    p = _account_persona(db)
 
     for k, v in updates.items():
         setattr(p, k, v)
@@ -78,7 +73,8 @@ def update_persona(updates: dict, db: Session = Depends(get_db)):
 # Initial population: the imported document replaces `contact` and `resume_content`;
 # the other five nodes are never touched since nothing in a résumé answers them.
 
-# The header fills contact's name/email/phone/location/social keys; `current_company`
+# The header fills contact's name/email/phone/location/social keys (and is kept as
+# `resume_content.header` too, see _resume_content_from); `current_company`
 # comes from the latest role in `experience` (see _current_company_from below), and
 # there's no title key (see autofill_schema.py ANSWER_SCHEMA), so `title` is dropped.
 _EMAIL_RE = re.compile(r"[\w.+%-]+@[\w-]+\.[\w.-]+")
@@ -111,7 +107,9 @@ def _split_location(text: str) -> dict:
 def _contact_from_header(header: dict) -> dict:
     """Map a résumé header {name, contact_items[{text,url}]} onto the persona's contact keys (first_name, last_name, email, phone, city, state, country, linkedin, github, portfolio); each item is classified by its text and url, first match wins, and the first item of a kind wins over later ones."""
     out = {}
-    name = str((header or {}).get("name") or "").strip()
+    if not isinstance(header, dict):   # a string or list header from a PDF import or the API
+        return out
+    name = str(header.get("name") or "").strip()
     if name:
         parts = name.split()
         out["first_name"] = parts[0]
@@ -156,19 +154,23 @@ def _contact_from_header(header: dict) -> dict:
     return out
 
 
-# The résumé sections the Persona editor renders (ResumeSections.jsx SECTION_ORDER minus
-# Header, which lives in `contact`); defaults keep the node's shape stable for the editor.
+# The résumé sections the Persona editor renders (ResumeSections.jsx SECTION_ORDER, Header
+# included); defaults keep the node's shape stable for the editor.
 _CONTENT_DEFAULTS = (
+    ("header", {"name": "", "contact_items": []}),
     ("summary", ""), ("experience", []), ("skills", {}),
     ("education", []), ("projects", []), ("publications", []),
 )
 
 
 def _resume_content_from(json_data: dict) -> dict:
-    """The résumé's own sections, copied verbatim — exactly what the Persona editor edits via ResumeSections."""
+    """The résumé's own sections, copied verbatim — exactly what the Persona editor edits via ResumeSections. The header is kept as well as feeding `contact`: a résumé tailored from the Persona and a cover letter written from it take their name and contact items from `resume_content.header`; a header that is not an object (null, a string) is replaced by an empty one."""
     src = json_data or {}
-    return {k: copy.deepcopy(src[k]) if src.get(k) else copy.deepcopy(default)
-            for k, default in _CONTENT_DEFAULTS}
+    out = {k: copy.deepcopy(src[k]) if src.get(k) else copy.deepcopy(default)
+           for k, default in _CONTENT_DEFAULTS}
+    if not isinstance(out["header"], dict):
+        out["header"] = copy.deepcopy(_CONTENT_DEFAULTS[0][1])
+    return out
 
 
 # ── current employer ─────────────────────────────────────────────────────────
@@ -224,9 +226,7 @@ def _import_summary(contact: dict, content: dict, source: str) -> dict:
 @router.post("/import")
 async def import_persona(request: Request, file: Optional[UploadFile] = File(None), db: Session = Depends(get_db)):
     """Populate the persona from a base résumé (`{"resume_id": ...}`) or an uploaded résumé PDF (same parser as POST /api/resumes/import-pdf, stores nothing as a Resume row), replacing `contact` and `resume_content` wholesale while leaving the other nodes untouched."""
-    p = db.query(Persona).filter(Persona.id == 1).first()
-    if not p:
-        raise HTTPException(status_code=500, detail="Persona singleton missing")
+    p = _account_persona(db)
 
     if file is not None and getattr(file, "filename", None):
         from backend.api.routes_resumes import check_pdf_name, check_pdf_size, parse_resume_pdf
@@ -244,9 +244,7 @@ async def import_persona(request: Request, file: Optional[UploadFile] = File(Non
         resume_id = str((body or {}).get("resume_id") or "").strip() if isinstance(body, dict) else ""
         if not resume_id:
             raise HTTPException(status_code=400, detail="Send a resume_id, or upload a PDF file")
-        r = db.query(Resume).filter(Resume.id == resume_id).first()
-        if not r:
-            raise HTTPException(status_code=404, detail="Resume not found")
+        r = get_owned_or_404(db, Resume, resume_id)
         if not r.is_base:
             raise HTTPException(
                 status_code=400,
@@ -288,10 +286,7 @@ def append_qa_bank(body: dict, db: Session = Depends(get_db)):
     if not question or not answer:
         raise HTTPException(status_code=400, detail="question and answer are required")
 
-    p = db.query(Persona).filter(Persona.id == 1).first()
-    if not p:
-        p = Persona(id=1, qa_bank=[])
-        db.add(p)
+    p = _account_persona(db)
 
     bank = list(p.qa_bank or [])
     bank.append({"question": question, "answer": answer})
